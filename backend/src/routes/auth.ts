@@ -23,6 +23,16 @@ const registerPatientSchema = z.object({
   phone: z.string().min(6).max(30),
 });
 
+const registerDoctorSchema = z.object({
+  fullName: z.string().trim().min(2).max(120),
+  email: z.string().email(),
+  password: z.string().min(8).max(100),
+  departmentId: z.string().uuid(),
+  specialty: z.string().trim().min(2).max(120),
+  licenseNumber: z.string().trim().min(3).max(80),
+  phone: z.string().trim().max(30).optional(),
+});
+
 router.post("/login", async (req, res, next) => {
   try {
     const body = loginSchema.parse(req.body);
@@ -43,7 +53,11 @@ router.post("/login", async (req, res, next) => {
     }
 
     if (!user.is_active) {
-      throw new AppError(403, "ACCOUNT_INACTIVE", "Your account has been deactivated. Contact an administrator.");
+      throw new AppError(
+        403,
+        "ACCOUNT_INACTIVE",
+        "Your account is inactive or awaiting administrator approval. Contact an administrator."
+      );
     }
 
     let doctorId: string | null = null;
@@ -88,6 +102,82 @@ router.post("/login", async (req, res, next) => {
         doctorId,
         patientId,
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/register-doctor", async (req, res, next) => {
+  try {
+    const body = registerDoctorSchema.parse(req.body);
+    const email = body.email.trim().toLowerCase();
+    const licenseNumber = body.licenseNumber.trim();
+
+    const [existingUser, existingLicense, department] = await Promise.all([
+      req.db.queryOne<{ id: string }>(
+        `SELECT id FROM users WHERE LOWER(email) = $1`,
+        [email]
+      ),
+      req.db.queryOne<{ id: string }>(
+        `SELECT id FROM doctors WHERE LOWER(license_number) = LOWER($1)`,
+        [licenseNumber]
+      ),
+      req.db.queryOne<{ id: string }>(
+        `SELECT id FROM departments WHERE id = $1 AND is_active = TRUE`,
+        [body.departmentId]
+      ),
+    ]);
+
+    if (existingUser) {
+      throw new AppError(409, "EMAIL_EXISTS", "An account with this email already exists.");
+    }
+    if (existingLicense) {
+      throw new AppError(409, "LICENSE_EXISTS", "A doctor with this license number is already registered.");
+    }
+    if (!department) {
+      throw new AppError(400, "INVALID_DEPARTMENT", "Please select an active department.");
+    }
+
+    const now = new Date().toISOString();
+    const userId = newUuid();
+    const doctorId = newUuid();
+
+    await req.db.transaction(async (tx) => {
+      await tx.execute(
+        `INSERT INTO users (id, auth_user_id, email, password_hash, full_name, role, admin_scope, is_active, created_at, updated_at)
+         VALUES ($1, NULL, $2, $3, $4, 'doctor', NULL, FALSE, $5, $6)`,
+        [userId, email, hashPassword(body.password), body.fullName.trim(), now, now]
+      );
+      await tx.execute(
+        `INSERT INTO doctors (id, user_id, department_id, full_name, email, specialty, license_number, phone, is_active, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, $9, $10)`,
+        [
+          doctorId,
+          userId,
+          body.departmentId,
+          body.fullName.trim(),
+          email,
+          body.specialty.trim(),
+          licenseNumber,
+          body.phone?.trim() || null,
+          now,
+          now,
+        ]
+      );
+      await recordAuditLog(tx, {
+        actorUserId: userId,
+        actorRole: "doctor",
+        action: "DOCTOR_SIGNUP_REQUESTED",
+        entityType: "doctor",
+        entityId: doctorId,
+        details: { email, departmentId: body.departmentId },
+      });
+    });
+
+    res.status(201).json({
+      approved: false,
+      message: "Your doctor account request was submitted. You can sign in after an administrator approves it.",
     });
   } catch (err) {
     next(err);

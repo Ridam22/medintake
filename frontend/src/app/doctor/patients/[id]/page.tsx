@@ -163,7 +163,11 @@ export default function PatientDetailPage() {
         `/doctor/patients/${detail.appointment.id}/brief/generate`,
         { method: "POST" }
       );
-      setActionMsg(`Generated AI Draft Brief (v${res.brief.version}).`);
+      setActionMsg(
+        res.brief.isDemoFallback
+          ? `Generated structured fallback brief (v${res.brief.version}); live AI was unavailable.`
+          : `Generated AI Draft Brief (v${res.brief.version}).`
+      );
       await loadDetail();
     } catch (err) {
       setError(

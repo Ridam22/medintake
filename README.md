@@ -49,7 +49,7 @@ cp backend/.env.example backend/.env
 ```
 - By default (`DB_MODE=sqlite`), the backend runs immediately using Node's built-in `node:sqlite` at `backend/data/medintake.db` and seeds synthetic demo users/records automatically.
 - To connect **Supabase / PostgreSQL**, apply `backend/supabase/migrations/001_initial_schema.sql` to your Supabase project, set `DB_MODE=postgres` and `DATABASE_URL` (plus `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`).
-- To enable a live LLM for brief generation, set `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, and `AI_MODE=live` in `backend/.env`. When `AI_API_KEY` is unset and `AI_MODE=demo_fallback`, briefs are synthesized strictly from submitted responses and explicitly labeled as `Demo Structured Synthesizer`.
+- To enable Gemini for live brief generation, set `AI_PROVIDER=gemini`, `GEMINI_API_KEY`, `AI_MODEL=gemini-3.6-flash`, and `AI_MODE=live` in `backend/.env`. The OpenAI-compatible provider can instead be selected with `AI_PROVIDER=openai-compatible`, `AI_API_KEY`, and `AI_BASE_URL`. In `AI_MODE=demo_fallback`, the selected live provider is tried first; if it is unavailable or fails, a non-LLM structured summary from submitted responses is returned and clearly labeled as a fallback.
 
 **Frontend (`frontend/.env.local`):**
 ```bash
@@ -79,6 +79,8 @@ npm run dev
 ## Synthetic Demo Accounts
 
 Patients use `/patient/login` and their dashboard at `/patient`. Doctors and administrators use `/staff/login`; doctors land at `/doctor`, and administrators land at `/admin`. Each portal checks the authenticated role and redirects users to the correct dashboard.
+
+Doctors can request an account at `/staff/signup`. New accounts are inactive until an administrator activates them from the Admin Console's Doctors tab; public signup cannot create administrator accounts. After an intake is submitted, MedIntake automatically generates a clinician-review draft and makes its PDF downloadable to the patient and assigned clinical staff. Live generation requires the configured AI provider; demo mode uses the clearly labeled structured fallback.
 
 All demo data is strictly synthetic. Never enter or expose real patient data in demo environments.
 

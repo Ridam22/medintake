@@ -193,14 +193,14 @@ router.patch("/doctors/:id", async (req, res, next) => {
           body.specialty?.trim() ?? existing.specialty,
           body.licenseNumber?.trim() ?? existing.license_number,
           body.phone !== undefined ? body.phone.trim() : existing.phone,
-          isActive ? 1 : 0,
+          isActive,
           now,
           existing.id,
         ]
       );
       await tx.execute(
         `UPDATE users SET full_name = $1, is_active = $2, updated_at = $3 WHERE id = $4`,
-        [body.fullName?.trim() ?? existing.full_name, isActive ? 1 : 0, now, existing.user_id]
+        [body.fullName?.trim() ?? existing.full_name, isActive, now, existing.user_id]
       );
       await recordAuditLog(tx, {
         actorUserId: req.user?.id,

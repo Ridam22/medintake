@@ -33,7 +33,7 @@ export const env = {
   aiBaseUrl: process.env.AI_BASE_URL || "https://api.openai.com/v1",
   aiModel:
     process.env.AI_MODEL ||
-    (cleanGeminiKey && !process.env.AI_API_KEY ? "gemini-2.0-flash" : "gpt-4o-mini"),
+    (cleanGeminiKey && !process.env.AI_API_KEY ? "gemini-3.6-flash" : "gpt-4o-mini"),
   aiTimeoutMs: Number(process.env.AI_TIMEOUT_MS || 25000),
   aiMaxRetries: Number(process.env.AI_MAX_RETRIES || 2),
 };

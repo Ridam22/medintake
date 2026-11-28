@@ -171,12 +171,14 @@ export function Navbar() {
                 Sign out ({user.fullName})
               </button>
             ) : (
-              <Link href="/patient/login" className="block py-2 text-sm font-semibold text-[#0F2942]" onClick={() => setMobileOpen(false)}>
-                Patient Login
-              </Link>
-              <Link href="/staff/login" className="block py-2 text-sm font-semibold text-[#0F2942]" onClick={() => setMobileOpen(false)}>
-                Staff Login
-              </Link>
+              <>
+                <Link href="/patient/login" className="block py-2 text-sm font-semibold text-[#0F2942]" onClick={() => setMobileOpen(false)}>
+                  Patient Login
+                </Link>
+                <Link href="/staff/login" className="block py-2 text-sm font-semibold text-[#0F2942]" onClick={() => setMobileOpen(false)}>
+                  Staff Login
+                </Link>
+              </>
             )}
           </div>
         </div>

@@ -2,14 +2,12 @@ import { Router } from "express";
 import { z } from "zod";
 import { authenticate, requireRole } from "../middleware/auth";
 import { AppError, safeJsonParse } from "../middleware/errorHandler";
-import { aiBriefService, StructuredClinicalBriefSchema } from "../services/aiBriefService";
+import { StructuredClinicalBriefSchema } from "../services/aiBriefService";
 import { recordAuditLog } from "../services/auditService";
+import { generateAndPersistClinicalBrief } from "../services/clinicalBriefService";
 import {
   AdditionalInfoData,
-  AllergyInput,
   ChiefComplaintData,
-  MedicalHistoryInput,
-  MedicationInput,
   ReviewStatus,
   SymptomEntry,
 } from "../types/domain";
@@ -330,163 +328,12 @@ router.get("/patients/:appointmentId", async (req, res, next) => {
 router.post("/patients/:appointmentId/brief/generate", async (req, res, next) => {
   try {
     const appt = await getAuthorizedAppointment(req, String(req.params.appointmentId));
-
-    const intake = await req.db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM intake_forms WHERE appointment_id = $1 AND submission_status = 'submitted'`,
-      [appt.id]
-    );
-    if (!intake) {
-      throw new AppError(
-        400,
-        "INTAKE_NOT_SUBMITTED",
-        "Cannot generate a clinical brief until the patient has submitted their intake form."
-      );
-    }
-
-    const mh = await req.db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM medical_histories WHERE intake_form_id = $1`,
-      [intake.id]
-    );
-    const medRows = await req.db.query<Record<string, unknown>>(
-      `SELECT * FROM medications WHERE intake_form_id = $1`,
-      [intake.id]
-    );
-    const allergyRows = await req.db.query<Record<string, unknown>>(
-      `SELECT * FROM allergies WHERE intake_form_id = $1`,
-      [intake.id]
-    );
-    const flags = await req.db.query<Record<string, unknown>>(
-      `SELECT severity_status, reason FROM triage_flags WHERE appointment_id = $1`,
-      [appt.id]
-    );
-
-    const medicalHistory: MedicalHistoryInput = mh
-      ? {
-          diagnosedConditions: safeJsonParse<string[]>(mh.diagnosed_conditions, []),
-          previousHospitalizations: safeJsonParse<string[]>(mh.previous_hospitalizations, []),
-          previousSurgeries: safeJsonParse<string[]>(mh.previous_surgeries, []),
-          familyMedicalHistory: String(mh.family_medical_history || ""),
-          unknownStatus: safeJsonParse(mh.unknown_status, {}),
-        }
-      : {
-          diagnosedConditions: [],
-          previousHospitalizations: [],
-          previousSurgeries: [],
-          familyMedicalHistory: "",
-          unknownStatus: {},
-        };
-
-    const medications: MedicationInput[] = medRows.map((m) => ({
-      medicationName: String(m.medication_name),
-      dosage: String(m.dosage || ""),
-      frequency: String(m.frequency || ""),
-      reason: String(m.reason || ""),
-      adherence: String(m.adherence || ""),
-      sideEffects: String(m.side_effects || ""),
-      isUnknown: Boolean(m.is_unknown),
-    }));
-
-    const allergies: AllergyInput[] = allergyRows.map((a) => ({
-      allergen: String(a.allergen),
-      allergyType: String(a.allergy_type || ""),
-      reaction: String(a.reaction || ""),
-      allergyStatus: a.allergy_status as AllergyInput["allergyStatus"],
-    }));
-
-    const generated = await aiBriefService.generate({
-      patient: {
-        patientCode: String(appt.patient_code),
-        fullName: String(appt.patient_name),
-        dateOfBirth: String(appt.date_of_birth),
-        gender: appt.gender ? String(appt.gender) : null,
-        phone: String(appt.phone),
-        email: String(appt.email),
-      },
-      appointment: {
-        id: String(appt.id),
-        appointmentDate: String(appt.appointment_date),
-        departmentName: String(appt.department_name),
-        doctorName: String(appt.doctor_name),
-      },
-      chiefComplaint: safeJsonParse<ChiefComplaintData>(intake.chief_complaint, {
-        primaryReason: "",
-        mainConcern: "",
-        consultationGoals: "",
-      }),
-      symptoms: safeJsonParse<SymptomEntry[]>(intake.symptoms, []),
-      medicalHistory,
-      medications,
-      allergies,
-      additionalInfo: safeJsonParse<AdditionalInfoData>(intake.additional_info, {
-        smokingStatus: "",
-        alcoholUse: "",
-        exerciseLevel: "",
-        sleepQuality: "",
-        otherConcerns: "",
-        questionsForDoctor: "",
-      }),
-      missingFields: safeJsonParse<string[]>(intake.missing_fields, []),
-      inconsistencies: safeJsonParse<string[]>(intake.inconsistencies, []),
-      triageFlags: flags.map((f) => ({
-        severityStatus: String(f.severity_status),
-        reason: String(f.reason),
-      })),
+    const brief = await generateAndPersistClinicalBrief(req.db, String(appt.id), {
+      userId: req.user?.id,
+      role: req.user?.role || "doctor",
     });
-
-    const latestVersionRow = await req.db.queryOne<{ max_ver: number | null }>(
-      `SELECT MAX(version) as max_ver FROM patient_briefs WHERE appointment_id = $1`,
-      [appt.id]
-    );
-    const nextVersion = Number(latestVersionRow?.max_ver ?? 0) + 1;
-    const now = new Date().toISOString();
-    const briefId = newUuid();
-
-    await req.db.execute(
-      `INSERT INTO patient_briefs (id, appointment_id, intake_form_id, doctor_id, version, status, provider_name, model_name, is_demo_fallback, structured_content, clinician_notes, generated_at, approved_at, approved_by, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, 'ai_draft', $6, $7, $8, $9, NULL, $10, NULL, NULL, $11, $12)`,
-      [
-        briefId,
-        appt.id,
-        intake.id,
-        appt.doctor_id,
-        nextVersion,
-        generated.providerName,
-        generated.modelName,
-        generated.isDemoFallback ? 1 : 0,
-        JSON.stringify(generated.structuredContent),
-        generated.structuredContent.generatedAt,
-        now,
-        now,
-      ]
-    );
-
-    await recordAuditLog(req.db, {
-      actorUserId: req.user?.id,
-      actorRole: req.user?.role || "doctor",
-      action: "AI_BRIEF_GENERATED",
-      entityType: "patient_brief",
-      entityId: briefId,
-      details: {
-        appointmentId: appt.id,
-        version: nextVersion,
-        provider: generated.providerName,
-        isDemoFallback: generated.isDemoFallback,
-      },
-    });
-
     res.status(201).json({
-      brief: {
-        id: briefId,
-        version: nextVersion,
-        status: "ai_draft",
-        providerName: generated.providerName,
-        modelName: generated.modelName,
-        isDemoFallback: generated.isDemoFallback,
-        structuredContent: generated.structuredContent,
-        clinicianNotes: "",
-        generatedAt: generated.structuredContent.generatedAt,
-        approvedAt: null,
-      },
+      brief,
     });
   } catch (err) {
     next(err);

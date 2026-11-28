@@ -5,6 +5,7 @@ import { env } from "../config/env";
 import { authenticate, requireRole, signAuthToken } from "../middleware/auth";
 import { AppError, safeJsonParse } from "../middleware/errorHandler";
 import { recordAuditLog } from "../services/auditService";
+import { generateAndPersistClinicalBrief } from "../services/clinicalBriefService";
 import { evaluateAndPersistTriage } from "../services/triageService";
 import { hashPassword, newUuid } from "../utils/crypto";
 
@@ -561,8 +562,29 @@ router.post("/submit", async (req, res, next) => {
       return { appointmentId, intakeFormId, patientCode, portalToken };
     });
 
+    let briefGeneration:
+      | { status: "generated"; brief: Awaited<ReturnType<typeof generateAndPersistClinicalBrief>> }
+      | { status: "failed"; message: string };
+    try {
+      const brief = await generateAndPersistClinicalBrief(
+        req.db,
+        submissionResult.appointmentId,
+        { userId: authUserId, role: "patient" }
+      );
+      briefGeneration = { status: "generated", brief };
+    } catch (err) {
+      briefGeneration = {
+        status: "failed",
+        message:
+          err instanceof Error
+            ? err.message
+            : "The intake was submitted, but the AI draft could not be generated. Please contact your care team.",
+      };
+    }
+
     res.status(201).json({
       ...submissionResult,
+      briefGeneration,
       submittedAt: now,
       confirmationMessage:
         "Your pre-visit intake questionnaire has been securely submitted for clinician review. Note: This confirmation does not constitute a medical assessment. If you experience severe or worsening symptoms, please seek immediate in-person medical care or contact emergency services.",
@@ -588,12 +610,23 @@ router.get("/mine", authenticate, requireRole("patient"), async (req, res, next)
       `SELECT a.id as appointment_id, a.appointment_date, a.status as appointment_status, a.intake_status,
               d.full_name as doctor_name, dep.name as department_name,
               f.id as intake_form_id, f.submission_status, f.chief_complaint, f.symptoms, f.submitted_at,
-              c.consented_at, c.consent_version
+              c.consented_at, c.consent_version,
+              pb.id as brief_id, pb.version as brief_version, pb.status as brief_status,
+              pb.provider_name as brief_provider_name, pb.model_name as brief_model_name,
+              pb.is_demo_fallback as brief_is_demo_fallback, pb.structured_content as brief_structured_content,
+              pb.clinician_notes as brief_clinician_notes, pb.generated_at as brief_generated_at,
+              pb.approved_at as brief_approved_at
        FROM appointments a
        JOIN doctors d ON d.id = a.doctor_id
        JOIN departments dep ON dep.id = a.department_id
        LEFT JOIN intake_forms f ON f.appointment_id = a.id
        LEFT JOIN consents c ON c.intake_form_id = f.id
+       LEFT JOIN patient_briefs pb
+         ON pb.id = (
+           SELECT id FROM patient_briefs
+           WHERE appointment_id = a.id
+           ORDER BY version DESC LIMIT 1
+         )
        WHERE a.patient_id = $1
        ORDER BY a.appointment_date DESC`,
       [req.user.patientId]
@@ -613,9 +646,61 @@ router.get("/mine", authenticate, requireRole("patient"), async (req, res, next)
       submittedAt: r.submitted_at,
       consentedAt: r.consented_at,
       consentVersion: r.consent_version,
+      brief: r.brief_id
+        ? {
+            id: r.brief_id,
+            version: r.brief_version,
+            status: r.brief_status,
+            providerName: r.brief_provider_name,
+            modelName: r.brief_model_name,
+            isDemoFallback: Boolean(r.brief_is_demo_fallback),
+            structuredContent: safeJsonParse(r.brief_structured_content, {}),
+            clinicianNotes: r.brief_clinician_notes || "",
+            generatedAt: r.brief_generated_at,
+            approvedAt: r.brief_approved_at,
+          }
+        : null,
     }));
 
     res.json({ patient, submissions });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post("/:appointmentId/brief/retry", authenticate, requireRole("patient"), async (req, res, next) => {
+  try {
+    const patientId = req.user?.patientId;
+    if (!patientId) {
+      throw new AppError(404, "SUBMISSION_NOT_FOUND", "This patient submission was not found.");
+    }
+
+    const appointmentId = String(req.params.appointmentId);
+    const appointment = await req.db.queryOne<{ id: string }>(
+      `SELECT id FROM appointments WHERE id = $1 AND patient_id = $2`,
+      [appointmentId, patientId]
+    );
+    if (!appointment) {
+      throw new AppError(404, "SUBMISSION_NOT_FOUND", "This patient submission was not found.");
+    }
+
+    const existingBrief = await req.db.queryOne<{ id: string }>(
+      `SELECT id FROM patient_briefs WHERE appointment_id = $1 ORDER BY version DESC LIMIT 1`,
+      [appointmentId]
+    );
+    if (existingBrief) {
+      throw new AppError(
+        409,
+        "BRIEF_ALREADY_GENERATED",
+        "A clinical brief is already available. Refresh your submissions to download it."
+      );
+    }
+
+    const brief = await generateAndPersistClinicalBrief(req.db, appointmentId, {
+      userId: req.user?.id,
+      role: "patient",
+    });
+    res.status(201).json({ brief });
   } catch (err) {
     next(err);
   }

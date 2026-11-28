@@ -3,12 +3,22 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Calendar, CheckCircle2, ClipboardList, FileCheck2, ShieldAlert } from "lucide-react";
+import {
+  Calendar,
+  CheckCircle2,
+  ClipboardList,
+  Download,
+  FileCheck2,
+  RefreshCw,
+  ShieldAlert,
+} from "lucide-react";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
 import { IntakeStatusBadge } from "@/components/StatusBadge";
 import { useAuth } from "@/lib/auth-context";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, ApiError } from "@/lib/api";
+import { exportClinicalBriefPdf } from "@/lib/pdfExport";
+import { PatientBrief } from "@/lib/types";
 
 interface PatientSubmission {
   appointmentId: string;
@@ -22,6 +32,7 @@ interface PatientSubmission {
   chiefComplaint: { primaryReason?: string; mainConcern?: string };
   submittedAt: string | null;
   consentedAt: string | null;
+  brief: PatientBrief | null;
 }
 
 export default function PatientPortalPage() {
@@ -31,6 +42,42 @@ export default function PatientPortalPage() {
   const [patientCode, setPatientCode] = useState<string>("");
   const [fetching, setFetching] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryingAppointmentId, setRetryingAppointmentId] = useState<string | null>(null);
+
+  const downloadBrief = (submission: PatientSubmission) => {
+    if (!submission.brief || !patientCode) return;
+    try {
+      exportClinicalBriefPdf(submission.brief, user?.fullName || "Patient", patientCode);
+    } catch {
+      setError("PDF export failed. Please try again.");
+    }
+  };
+
+  const retryBrief = async (submission: PatientSubmission) => {
+    setError(null);
+    setRetryingAppointmentId(submission.appointmentId);
+    try {
+      const response = await apiFetch<{ brief: PatientBrief }>(
+        `/intakes/${submission.appointmentId}/brief/retry`,
+        { method: "POST" }
+      );
+      setSubmissions((current) =>
+        current.map((item) =>
+          item.appointmentId === submission.appointmentId
+            ? { ...item, brief: response.brief }
+            : item
+        )
+      );
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Report generation failed. Your submitted intake remains saved; please retry."
+      );
+    } finally {
+      setRetryingAppointmentId(null);
+    }
+  };
 
   useEffect(() => {
     if (!loading && !user) {
@@ -143,6 +190,49 @@ export default function PatientPortalPage() {
                     </span>
                   )}
                 </div>
+
+                {sub.brief ? (
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={() => downloadBrief(sub)}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#0F2942]/30 bg-white hover:bg-slate-50 text-[#0F2942] text-xs font-semibold"
+                    >
+                      <Download className="w-4 h-4" />
+                      Download Clinical Brief PDF (v{sub.brief.version})
+                    </button>
+                    <p className="mt-2 text-xs text-slate-500">
+                      {sub.brief.isDemoFallback
+                        ? "Gemini was unavailable; this report uses a structured fallback and requires clinician review."
+                        : sub.brief.status === "approved"
+                          ? "Clinician-reviewed summary; it is not a diagnosis or treatment plan."
+                          : "AI draft requires clinician review and is not a diagnosis or treatment plan."}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="pt-2 space-y-2">
+                    <p className="text-xs text-slate-500">
+                      No AI draft is available for this submission yet. Retry generation without resubmitting your intake.
+                    </p>
+                    {sub.submissionStatus === "submitted" && (
+                      <button
+                        type="button"
+                        onClick={() => retryBrief(sub)}
+                        disabled={retryingAppointmentId === sub.appointmentId}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-xs font-semibold"
+                      >
+                        <RefreshCw
+                          className={`w-4 h-4 ${
+                            retryingAppointmentId === sub.appointmentId ? "animate-spin" : ""
+                          }`}
+                        />
+                        {retryingAppointmentId === sub.appointmentId
+                          ? "Generating report..."
+                          : "Retry AI report"}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>

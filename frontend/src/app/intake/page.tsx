@@ -7,8 +7,10 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Download,
   Edit3,
   Plus,
+  RefreshCw,
   Save,
   ShieldAlert,
   Trash2,
@@ -18,7 +20,8 @@ import { Footer } from "@/components/Footer";
 import { TagListInput } from "@/components/intake/TagListInput";
 import { apiFetch, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { Department, DoctorOption, IntakeFormPayload } from "@/lib/types";
+import { exportClinicalBriefPdf } from "@/lib/pdfExport";
+import { Department, DoctorOption, IntakeFormPayload, PatientBrief } from "@/lib/types";
 
 const STEPS = [
   "Personal Information",
@@ -97,6 +100,11 @@ const INITIAL_PAYLOAD: IntakeFormPayload = {
   consentGiven: false,
 };
 
+type BriefGenerationState =
+  | { status: "generated"; brief: PatientBrief }
+  | { status: "failed"; message: string }
+  | { status: "unavailable"; message: string };
+
 export default function PatientIntakePage() {
   const { user, setSession } = useAuth();
   const [step, setStep] = useState(0);
@@ -108,12 +116,14 @@ export default function PatientIntakePage() {
   const [draftStatus, setDraftStatus] = useState<string | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [retryingBrief, setRetryingBrief] = useState(false);
   const [submittedResult, setSubmittedResult] = useState<{
     appointmentId: string;
     intakeFormId: string;
     patientCode: string;
     submittedAt: string;
     confirmationMessage: string;
+    briefGeneration: BriefGenerationState;
   } | null>(null);
 
   const startedAtRef = useRef<number>(Date.now());
@@ -264,6 +274,7 @@ export default function PatientIntakePage() {
         patientCode: string;
         submittedAt: string;
         confirmationMessage: string;
+        briefGeneration?: Exclude<BriefGenerationState, { status: "unavailable" }>;
         portalToken: string | null;
       }>("/intakes/submit", {
         method: "POST",
@@ -288,7 +299,15 @@ export default function PatientIntakePage() {
           patientId: res.patientCode,
         });
       }
-      setSubmittedResult(res);
+      setSubmittedResult({
+        ...res,
+        briefGeneration:
+          res.briefGeneration ?? {
+            status: "unavailable",
+            message:
+              "The intake was recorded, but this backend did not return report status. Restart the backend to enable automatic report generation; your care team can still generate the brief.",
+          },
+      });
     } catch (err) {
       setBannerError(
         err instanceof ApiError
@@ -304,6 +323,47 @@ export default function PatientIntakePage() {
     departments.find((d) => d.id === form.personalInfo.departmentId)?.name || "Not selected";
   const selectedDoctorName =
     doctors.find((d) => d.id === form.personalInfo.doctorId)?.full_name || "Not selected";
+
+  const downloadSubmittedBrief = () => {
+    if (!submittedResult || submittedResult.briefGeneration.status !== "generated") return;
+    try {
+      exportClinicalBriefPdf(
+        submittedResult.briefGeneration.brief,
+        form.personalInfo.fullName,
+        submittedResult.patientCode
+      );
+    } catch {
+      setBannerError("PDF export failed. Please try again from My Submissions.");
+    }
+  };
+
+  const retrySubmittedBrief = async () => {
+    if (!submittedResult) return;
+    setRetryingBrief(true);
+    setBannerError(null);
+    try {
+      const response = await apiFetch<{ brief: PatientBrief }>(
+        `/intakes/${submittedResult.appointmentId}/brief/retry`,
+        { method: "POST" }
+      );
+      setSubmittedResult((current) =>
+        current
+          ? {
+              ...current,
+              briefGeneration: { status: "generated", brief: response.brief },
+            }
+          : current
+      );
+    } catch (err) {
+      setBannerError(
+        err instanceof ApiError
+          ? err.message
+          : "Report generation failed. Your submitted intake remains saved; please retry."
+      );
+    } finally {
+      setRetryingBrief(false);
+    }
+  };
 
   if (submittedResult) {
     return (
@@ -344,6 +404,60 @@ export default function PatientIntakePage() {
                 <p className="font-semibold text-slate-800">{selectedDoctorName}</p>
               </div>
             </div>
+
+            {submittedResult.briefGeneration.status === "generated" ? (
+              <div className="p-4 rounded-lg bg-teal-50 border border-teal-200 text-left space-y-3">
+                <p className="text-sm font-semibold text-teal-900">
+                  {submittedResult.briefGeneration.brief.isDemoFallback
+                    ? "Gemini could not generate the report; a clearly labeled structured fallback is ready."
+                    : "Your AI-generated pre-visit draft is ready."}{" "}
+                  A copy is also available in My Submissions.
+                </p>
+                <button
+                  type="button"
+                  onClick={downloadSubmittedBrief}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold"
+                >
+                  <Download className="w-4 h-4" />
+                  Download report PDF
+                </button>
+              </div>
+            ) : submittedResult.briefGeneration.status === "failed" ? (
+              <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-left text-sm text-amber-900 space-y-3">
+                <p>
+                  Intake was submitted, but the AI draft could not be generated:{" "}
+                  {submittedResult.briefGeneration.message} You can retry without resubmitting.
+                </p>
+                <button
+                  type="button"
+                  onClick={retrySubmittedBrief}
+                  disabled={retryingBrief}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-sm font-semibold"
+                >
+                  <RefreshCw className={`w-4 h-4 ${retryingBrief ? "animate-spin" : ""}`} />
+                  {retryingBrief ? "Generating report..." : "Retry report generation"}
+                </button>
+              </div>
+            ) : (
+              <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-left text-sm text-amber-900 space-y-3">
+                <p>{submittedResult.briefGeneration.message}</p>
+                <button
+                  type="button"
+                  onClick={retrySubmittedBrief}
+                  disabled={retryingBrief}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white text-sm font-semibold"
+                >
+                  <RefreshCw className={`w-4 h-4 ${retryingBrief ? "animate-spin" : ""}`} />
+                  {retryingBrief ? "Generating report..." : "Retry report generation"}
+                </button>
+              </div>
+            )}
+
+            {bannerError && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-800">
+                {bannerError}
+              </div>
+            )}
 
             <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-left flex items-start gap-2.5 text-xs text-amber-900">
               <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />

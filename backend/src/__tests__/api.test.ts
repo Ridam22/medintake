@@ -134,58 +134,82 @@ describe("MedIntake Backend API Integration Tests", () => {
     assert.equal(noConsent.status, 400);
     assert.equal(noConsent.data.error.code, "CONSENT_REQUIRED");
 
-    const validSubmit = await api("/api/intakes/submit", {
-      method: "POST",
-      body: {
-        personalInfo: {
-          fullName: "Kavya Joshi",
-          dateOfBirth: "1989-07-22",
-          gender: "Female",
-          phone: "+91-99000-88776",
-          email: "kavya.joshi@example.com",
-          appointmentDate: new Date().toISOString(),
-          departmentId: "11111111-1111-4111-8111-111111111101",
-          doctorId: "33333333-3333-4333-8333-333333333301",
-        },
-        chiefComplaint: {
-          primaryReason: "Chest pain and breathlessness",
-          mainConcern: "Started yesterday evening",
-          consultationGoals: "Urgent evaluation",
-        },
-        symptoms: [
-          {
-            name: "Chest pain",
-            onsetDate: "Yesterday",
-            duration: "12 hours",
-            severity: 8,
-            frequency: "Intermittent",
-            associatedSymptoms: "Shortness of breath",
-            aggravatingFactors: "Walking",
-            relievingFactors: "Rest",
+    const previousAiMode = env.aiMode;
+    const previousOpenAiKey = env.aiApiKey;
+    const previousGeminiKey = env.geminiApiKey;
+    env.aiMode = "demo_fallback";
+    env.aiApiKey = "";
+    env.geminiApiKey = "";
+    let validSubmit: { status: number; data: Record<string, any> };
+    try {
+      validSubmit = await api("/api/intakes/submit", {
+        method: "POST",
+        body: {
+          personalInfo: {
+            fullName: "Kavya Joshi",
+            dateOfBirth: "1989-07-22",
+            gender: "Female",
+            phone: "+91-99000-88776",
+            email: "kavya.joshi@example.com",
+            appointmentDate: new Date().toISOString(),
+            departmentId: "11111111-1111-4111-8111-111111111101",
+            doctorId: "33333333-3333-4333-8333-333333333301",
           },
-        ],
-        medicalHistory: {
-          diagnosedConditions: [],
-          previousHospitalizations: [],
-          previousSurgeries: [],
-          familyMedicalHistory: "",
-          unknownStatus: { diagnosedConditions: "none", familyMedicalHistory: "unknown" },
+          chiefComplaint: {
+            primaryReason: "Chest pain and breathlessness",
+            mainConcern: "Started yesterday evening",
+            consultationGoals: "Urgent evaluation",
+          },
+          symptoms: [
+            {
+              name: "Chest pain",
+              onsetDate: "Yesterday",
+              duration: "12 hours",
+              severity: 8,
+              frequency: "Intermittent",
+              associatedSymptoms: "Shortness of breath",
+              aggravatingFactors: "Walking",
+              relievingFactors: "Rest",
+            },
+          ],
+          medicalHistory: {
+            diagnosedConditions: [],
+            previousHospitalizations: [],
+            previousSurgeries: [],
+            familyMedicalHistory: "",
+            unknownStatus: { diagnosedConditions: "none", familyMedicalHistory: "unknown" },
+          },
+          medications: [],
+          allergies: [
+            { allergen: "No known allergies", allergyType: "None", reaction: "None", allergyStatus: "none_known" },
+            { allergen: "Penicillin", allergyType: "Medication", reaction: "", allergyStatus: "known" },
+          ],
+          additionalInfo: {
+            questionsForDoctor: "Do I need an ECG?",
+          },
+          consentGiven: true,
         },
-        medications: [],
-        allergies: [
-          { allergen: "No known allergies", allergyType: "None", reaction: "None", allergyStatus: "none_known" },
-          { allergen: "Penicillin", allergyType: "Medication", reaction: "", allergyStatus: "known" },
-        ],
-        additionalInfo: {
-          questionsForDoctor: "Do I need an ECG?",
-        },
-        consentGiven: true,
-      },
-    });
+      });
+    } finally {
+      env.aiMode = previousAiMode;
+      env.aiApiKey = previousOpenAiKey;
+      env.geminiApiKey = previousGeminiKey;
+    }
 
     assert.equal(validSubmit.status, 201);
     const apptId = validSubmit.data.appointmentId;
     assert.ok(apptId);
+    assert.equal(validSubmit.data.briefGeneration.status, "generated");
+    assert.equal(validSubmit.data.briefGeneration.brief.status, "ai_draft");
+
+    const patientSubmissions = await api("/api/intakes/mine", {
+      token: validSubmit.data.portalToken,
+    });
+    assert.equal(patientSubmissions.status, 200);
+    const submittedAppointment = patientSubmissions.data.submissions.find(
+      (submission: any) => submission.appointmentId === apptId
+    );
+    assert.equal(submittedAppointment.brief.id, validSubmit.data.briefGeneration.brief.id);
 
     // Doctor generates, edits, approves brief, and verifies triage flags + inconsistency detection
     const docLogin = await api("/api/auth/login", {
@@ -265,6 +289,28 @@ describe("MedIntake Backend API Integration Tests", () => {
   });
 
   it("admin can manage doctors, triage rules, and view audit logs", async () => {
+    const signup = await api("/api/auth/register-doctor", {
+      method: "POST",
+      body: {
+        fullName: "Dr. Test Clinician",
+        email: "new.doctor@example.com",
+        password: "TestDoctor@2026",
+        departmentId: "11111111-1111-4111-8111-111111111101",
+        specialty: "General Medicine",
+        licenseNumber: "TEST-LICENSE-2026",
+        phone: "+91-90000-00000",
+      },
+    });
+    assert.equal(signup.status, 201);
+    assert.equal(signup.data.approved, false);
+
+    const pendingLogin = await api("/api/auth/login", {
+      method: "POST",
+      body: { email: "new.doctor@example.com", password: "TestDoctor@2026" },
+    });
+    assert.equal(pendingLogin.status, 403);
+    assert.equal(pendingLogin.data.error.code, "ACCOUNT_INACTIVE");
+
     const adminLogin = await api("/api/auth/login", {
       method: "POST",
       body: { email: "admin@medintake.demo", password: "AdminDemo@2026" },
@@ -275,6 +321,27 @@ describe("MedIntake Backend API Integration Tests", () => {
     const overview = await api("/api/admin/overview", { token: adminToken });
     assert.equal(overview.status, 200);
     assert.ok(overview.data.stats.totalDoctors >= 3);
+
+    const doctorList = await api("/api/admin/doctors", { token: adminToken });
+    const pendingDoctor = doctorList.data.doctors.find(
+      (doctor: any) => doctor.email === "new.doctor@example.com"
+    );
+    assert.ok(pendingDoctor);
+    assert.equal(pendingDoctor.isActive, false);
+
+    const approval = await api(`/api/admin/doctors/${pendingDoctor.id}`, {
+      method: "PATCH",
+      token: adminToken,
+      body: { isActive: true },
+    });
+    assert.equal(approval.status, 200);
+
+    const approvedLogin = await api("/api/auth/login", {
+      method: "POST",
+      body: { email: "new.doctor@example.com", password: "TestDoctor@2026" },
+    });
+    assert.equal(approvedLogin.status, 200);
+    assert.equal(approvedLogin.data.user.role, "doctor");
 
     const newRule = await api("/api/admin/triage-rules", {
       method: "POST",
@@ -295,5 +362,86 @@ describe("MedIntake Backend API Integration Tests", () => {
     const logs = await api("/api/admin/audit-logs?limit=20", { token: adminToken });
     assert.equal(logs.status, 200);
     assert.ok(logs.data.logs.some((l: any) => l.action === "TRIAGE_RULE_CREATED"));
+  });
+
+  it("keeps a submitted intake and reports an explicit auto-brief failure when AI is unavailable", async () => {
+    const previousAiMode = env.aiMode;
+    const previousOpenAiKey = env.aiApiKey;
+    const previousGeminiKey = env.geminiApiKey;
+    env.aiMode = "live";
+    env.aiApiKey = "";
+    env.geminiApiKey = "";
+
+    let result: { status: number; data: Record<string, any> };
+    try {
+      result = await api("/api/intakes/submit", {
+        method: "POST",
+        body: {
+          personalInfo: {
+            fullName: "AI Failure Test Patient",
+            dateOfBirth: "1990-01-01",
+            phone: "+91-90000-00001",
+            email: "ai.failure.patient@example.com",
+            appointmentDate: new Date().toISOString(),
+            departmentId: "11111111-1111-4111-8111-111111111101",
+            doctorId: "33333333-3333-4333-8333-333333333301",
+          },
+          chiefComplaint: { primaryReason: "Routine consultation" },
+          medicalHistory: {},
+          additionalInfo: {},
+          consentGiven: true,
+        },
+      });
+    } finally {
+      env.aiMode = previousAiMode;
+      env.aiApiKey = previousOpenAiKey;
+      env.geminiApiKey = previousGeminiKey;
+    }
+
+    assert.equal(result.status, 201);
+    assert.equal(result.data.briefGeneration.status, "failed");
+    assert.match(result.data.briefGeneration.message, /neither AI_API_KEY nor GEMINI_API_KEY is configured/);
+
+    const mine = await api("/api/intakes/mine", { token: result.data.portalToken });
+    assert.equal(mine.status, 200);
+    const submission = mine.data.submissions.find(
+      (item: any) => item.appointmentId === result.data.appointmentId
+    );
+    assert.equal(submission.intakeStatus, "submitted");
+    assert.equal(submission.brief, null);
+
+    const savedAiMode = env.aiMode;
+    const savedOpenAiKey = env.aiApiKey;
+    const savedGeminiKey = env.geminiApiKey;
+    env.aiMode = "demo_fallback";
+    env.aiApiKey = "";
+    env.geminiApiKey = "";
+    try {
+      const otherPatientRetry = await api(
+        "/api/intakes/66666666-6666-4666-8666-666666666601/brief/retry",
+        { method: "POST", token: result.data.portalToken }
+      );
+      assert.equal(otherPatientRetry.status, 404);
+
+      const retry = await api(
+        `/api/intakes/${result.data.appointmentId}/brief/retry`,
+        { method: "POST", token: result.data.portalToken }
+      );
+      assert.equal(retry.status, 201);
+      assert.equal(retry.data.brief.status, "ai_draft");
+      assert.equal(retry.data.brief.isDemoFallback, true);
+    } finally {
+      env.aiMode = savedAiMode;
+      env.aiApiKey = savedOpenAiKey;
+      env.geminiApiKey = savedGeminiKey;
+    }
+
+    const mineAfterRetry = await api("/api/intakes/mine", {
+      token: result.data.portalToken,
+    });
+    const retriedSubmission = mineAfterRetry.data.submissions.find(
+      (item: any) => item.appointmentId === result.data.appointmentId
+    );
+    assert.ok(retriedSubmission.brief);
   });
 });

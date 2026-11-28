@@ -210,7 +210,7 @@ export default function AdminDashboardPage() {
         method: "PATCH",
         body: { isActive: !doc.isActive },
       });
-    }, `Doctor ${doc.isActive ? "deactivated" : "reactivated"}.`);
+    }, `Doctor ${doc.isActive ? "deactivated" : "activated"}.`);
   };
 
   const handleCreateDepartment = async (e: React.FormEvent) => {
@@ -516,6 +516,9 @@ export default function AdminDashboardPage() {
 
             <div className="lg:col-span-8 card-surface p-5 overflow-x-auto">
               <h2 className="text-base font-bold text-[#0F2942] mb-3">Registered Doctors</h2>
+              <p className="text-xs text-slate-500 mb-3">
+                New doctor signup requests stay inactive until an administrator activates them.
+              </p>
               <table className="w-full text-left text-sm border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
@@ -546,7 +549,7 @@ export default function AdminDashboardPage() {
                               : "bg-slate-200 text-slate-600"
                           }`}
                         >
-                          {doc.isActive ? "Active" : "Deactivated"}
+                          {doc.isActive ? "Active" : "Inactive"}
                         </span>
                       </td>
                       <td className="py-3 px-2 text-right space-x-2">
@@ -573,7 +576,7 @@ export default function AdminDashboardPage() {
                           onClick={() => handleToggleDoctorActive(doc)}
                           className="text-xs font-semibold text-rose-700 hover:underline"
                         >
-                          {doc.isActive ? "Deactivate" : "Reactivate"}
+                          {doc.isActive ? "Deactivate" : "Activate"}
                         </button>
                       </td>
                     </tr>

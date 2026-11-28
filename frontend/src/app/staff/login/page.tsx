@@ -156,8 +156,11 @@ export default function StaffLoginPage() {
               <ShieldCheck className="w-4 h-4 text-teal-700" />
               Role-scoped backend authorization enforced
             </span>
+            <Link href="/staff/signup" className="font-semibold text-[#0F2942] hover:underline">
+              Doctor? Request an account →
+            </Link>
             <Link href="/patient/login" className="font-semibold text-teal-700 hover:underline">
-              Are you a Patient? Patient Login →
+              Patient Login →
             </Link>
           </div>
         </div>

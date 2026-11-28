@@ -8,7 +8,7 @@ async function start() {
 
   app.listen(env.port, () => {
     console.log(
-      `[MedIntake Backend] Listening on http://localhost:${env.port} (DB: ${db.mode}, AI configured: ${Boolean(env.aiApiKey)}, AI mode: ${env.aiMode})`
+      `[MedIntake Backend] Listening on http://localhost:${env.port} (DB: ${db.mode}, AI configured: ${Boolean(env.aiApiKey || env.geminiApiKey)}, AI mode: ${env.aiMode})`
     );
   });
 }
