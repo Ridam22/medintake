@@ -65,7 +65,7 @@ router.get("/dashboard", async (req, res, next) => {
               dep.id as department_id, dep.name as department_name,
               d.id as doctor_id, d.full_name as doctor_name,
               (SELECT status FROM patient_briefs pb WHERE pb.appointment_id = a.id ORDER BY pb.version DESC LIMIT 1) as brief_status,
-              (SELECT COUNT(*) FROM triage_flags tf WHERE tf.appointment_id = a.id AND tf.is_resolved = 0) as active_flag_count
+              (SELECT COUNT(*) FROM triage_flags tf WHERE tf.appointment_id = a.id AND tf.is_resolved = FALSE) as active_flag_count
        FROM appointments a
        JOIN patients p ON p.id = a.patient_id
        JOIN departments dep ON dep.id = a.department_id
@@ -463,7 +463,7 @@ router.patch("/patients/:appointmentId/review-status", async (req, res, next) =>
 
       if (body.resolveFlags) {
         await tx.execute(
-          `UPDATE triage_flags SET is_resolved = 1, resolved_by = $1, updated_at = $2 WHERE appointment_id = $3`,
+          `UPDATE triage_flags SET is_resolved = TRUE, resolved_by = $1, updated_at = $2 WHERE appointment_id = $3`,
           [req.user?.id ?? null, now, appt.id]
         );
       }
@@ -495,7 +495,7 @@ router.post("/patients/:appointmentId/mark-reviewed", async (req, res, next) => 
     const now = new Date().toISOString();
 
     await req.db.execute(
-      `UPDATE appointments SET reviewed_by_doctor = 1, reviewed_at = $1, status = 'completed', updated_at = $2 WHERE id = $3`,
+      `UPDATE appointments SET reviewed_by_doctor = TRUE, reviewed_at = $1, status = 'completed', updated_at = $2 WHERE id = $3`,
       [now, now, appt.id]
     );
 

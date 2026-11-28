@@ -113,15 +113,17 @@ export async function seedDatabaseIfEmpty(db: DbClient): Promise<void> {
   for (const d of depts) {
     await db.execute(
       `INSERT INTO departments (id, name, code, description, is_active, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, 1, $5, $6)`,
+       VALUES ($1, $2, $3, $4, TRUE, $5, $6)`,
       [d.id, d.name, d.code, d.description, isoNow, isoNow]
     );
   }
 
   // Users (Admin, Doctors, Patients)
-  const adminHash = hashPassword("AdminDemo@2026");
-  const doctorHash = hashPassword("DoctorDemo@2026");
-  const patientHash = hashPassword("PatientDemo@2026");
+  const [adminHash, doctorHash, patientHash] = await Promise.all([
+    hashPassword("AdminDemo@2026"),
+    hashPassword("DoctorDemo@2026"),
+    hashPassword("PatientDemo@2026"),
+  ]);
 
   const users = [
     {
@@ -193,7 +195,7 @@ export async function seedDatabaseIfEmpty(db: DbClient): Promise<void> {
   for (const u of users) {
     await db.execute(
       `INSERT INTO users (id, auth_user_id, email, password_hash, full_name, role, admin_scope, is_active, created_at, updated_at)
-       VALUES ($1, NULL, $2, $3, $4, $5, $6, 1, $7, $8)`,
+       VALUES ($1, NULL, $2, $3, $4, $5, $6, TRUE, $7, $8)`,
       [u.id, u.email, u.hash, u.name, u.role, u.scope, isoNow, isoNow]
     );
   }
@@ -235,7 +237,7 @@ export async function seedDatabaseIfEmpty(db: DbClient): Promise<void> {
   for (const doc of doctors) {
     await db.execute(
       `INSERT INTO doctors (id, user_id, department_id, full_name, email, specialty, license_number, phone, is_active, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $10)`,
       [doc.id, doc.userId, doc.deptId, doc.name, doc.email, doc.specialty, doc.license, doc.phone, isoNow, isoNow]
     );
   }
@@ -343,7 +345,7 @@ export async function seedDatabaseIfEmpty(db: DbClient): Promise<void> {
   for (const r of rules) {
     await db.execute(
       `INSERT INTO triage_rules (id, name, description, department_id, match_field, match_operator, match_value, severity_status, flag_reason_template, approved_by, is_active, created_at, updated_at)
-       VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9, 1, $10, $11)`,
+       VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8, $9, TRUE, $10, $11)`,
       [r.id, r.name, r.description, r.matchField, r.matchOperator, r.matchValue, r.severityStatus, r.template, r.approvedBy, isoNow, isoNow]
     );
   }
@@ -409,7 +411,7 @@ export async function seedDatabaseIfEmpty(db: DbClient): Promise<void> {
         a.status,
         a.intakeStatus,
         a.reviewStatus,
-        a.reviewed,
+        Boolean(a.reviewed),
         a.reviewed ? isoNow : null,
         isoNow,
         isoNow,
@@ -483,7 +485,7 @@ export async function seedDatabaseIfEmpty(db: DbClient): Promise<void> {
 
   await db.execute(
     `INSERT INTO medications (id, intake_form_id, patient_id, medication_name, dosage, frequency, reason, adherence, side_effects, is_unknown, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11)`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, $10, $11)`,
     [
       "99999999-9999-4999-8999-999999999901",
       intake1Id,
@@ -576,7 +578,7 @@ export async function seedDatabaseIfEmpty(db: DbClient): Promise<void> {
 
   await db.execute(
     `INSERT INTO medications (id, intake_form_id, patient_id, medication_name, dosage, frequency, reason, adherence, side_effects, is_unknown, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11)`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, $10, $11)`,
     [
       "99999999-9999-4999-8999-999999999902",
       intake2Id,
@@ -725,7 +727,7 @@ export async function seedDatabaseIfEmpty(db: DbClient): Promise<void> {
   for (const f of flags) {
     await db.execute(
       `INSERT INTO triage_flags (id, appointment_id, intake_form_id, rule_id, flag_type, severity_status, reason, details, is_resolved, resolved_by, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, '{}', 0, NULL, $8, $9)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, '{}', FALSE, NULL, $8, $9)`,
       [f.id, f.apptId, f.intakeId, f.ruleId, f.type, f.severity, f.reason, isoNow, isoNow]
     );
   }
@@ -733,7 +735,7 @@ export async function seedDatabaseIfEmpty(db: DbClient): Promise<void> {
   // Approved Brief for PAT-1003
   await db.execute(
     `INSERT INTO patient_briefs (id, appointment_id, intake_form_id, doctor_id, version, status, provider_name, model_name, is_demo_fallback, structured_content, clinician_notes, generated_at, approved_at, approved_by, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, 1, 'approved', 'demo_synthesizer', 'structured-template-v1', 1, $5, $6, $7, $8, $9, $10, $11)`,
+     VALUES ($1, $2, $3, $4, 1, 'approved', 'demo_synthesizer', 'structured-template-v1', TRUE, $5, $6, $7, $8, $9, $10, $11)`,
     [
       "cccccccc-cccc-4ccc-8ccc-ccccccccccc1",
       "66666666-6666-4666-8666-666666666603",
@@ -797,7 +799,7 @@ export async function seedDatabaseIfEmpty(db: DbClient): Promise<void> {
   for (const [cid, pid, iid] of consents) {
     await db.execute(
       `INSERT INTO consents (id, patient_id, intake_form_id, consent_type, consent_version, consent_given, consent_text, ip_address, user_agent, consented_at, created_at, updated_at)
-       VALUES ($1, $2, $3, 'dpdp_previsit_intake_and_ai_brief', '1.0', 1, $4, '127.0.0.1', 'MedIntake Seed', $5, $6, $7)`,
+       VALUES ($1, $2, $3, 'dpdp_previsit_intake_and_ai_brief', '1.0', TRUE, $4, '127.0.0.1', 'MedIntake Seed', $5, $6, $7)`,
       [
         cid,
         pid,
@@ -813,7 +815,7 @@ export async function seedDatabaseIfEmpty(db: DbClient): Promise<void> {
   // Questionnaire config
   await db.execute(
     `INSERT INTO questionnaire_configs (id, department_id, version, title, steps_config, is_active, created_at, updated_at)
-     VALUES ($1, NULL, 1, 'Standard Outpatient Pre-Visit Intake (v1)', $2, 1, $3, $4)`,
+     VALUES ($1, NULL, 1, 'Standard Outpatient Pre-Visit Intake (v1)', $2, TRUE, $3, $4)`,
     [
       "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1",
       JSON.stringify(DEFAULT_QUESTIONNAIRE_STEPS),

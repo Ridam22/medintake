@@ -3,6 +3,7 @@ import { z } from "zod";
 import { env } from "../config/env";
 import { authenticate, signAuthToken } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
+import { loginRateLimit } from "../middleware/loginRateLimit";
 import { recordAuditLog } from "../services/auditService";
 import { AdminScope, UserRole } from "../types/domain";
 import { hashPassword, newUuid, verifyPassword } from "../utils/crypto";
@@ -33,7 +34,7 @@ const registerDoctorSchema = z.object({
   phone: z.string().trim().max(30).optional(),
 });
 
-router.post("/login", async (req, res, next) => {
+router.post("/login", loginRateLimit, async (req, res, next) => {
   try {
     const body = loginSchema.parse(req.body);
     const email = body.email.trim().toLowerCase();
@@ -48,7 +49,7 @@ router.post("/login", async (req, res, next) => {
       is_active: number | boolean;
     }>(`SELECT * FROM users WHERE LOWER(email) = $1`, [email]);
 
-    if (!user || !verifyPassword(body.password, user.password_hash)) {
+    if (!user || !(await verifyPassword(body.password, user.password_hash))) {
       throw new AppError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
     }
 
@@ -147,7 +148,7 @@ router.post("/register-doctor", async (req, res, next) => {
       await tx.execute(
         `INSERT INTO users (id, auth_user_id, email, password_hash, full_name, role, admin_scope, is_active, created_at, updated_at)
          VALUES ($1, NULL, $2, $3, $4, 'doctor', NULL, FALSE, $5, $6)`,
-        [userId, email, hashPassword(body.password), body.fullName.trim(), now, now]
+        [userId, email, await hashPassword(body.password), body.fullName.trim(), now, now]
       );
       await tx.execute(
         `INSERT INTO doctors (id, user_id, department_id, full_name, email, specialty, license_number, phone, is_active, created_at, updated_at)
@@ -205,8 +206,8 @@ router.post("/register-patient", async (req, res, next) => {
     await req.db.transaction(async (tx) => {
       await tx.execute(
         `INSERT INTO users (id, auth_user_id, email, password_hash, full_name, role, admin_scope, is_active, created_at, updated_at)
-         VALUES ($1, NULL, $2, $3, $4, 'patient', NULL, 1, $5, $6)`,
-        [userId, email, hashPassword(body.password), body.fullName.trim(), now, now]
+         VALUES ($1, NULL, $2, $3, $4, 'patient', NULL, TRUE, $5, $6)`,
+        [userId, email, await hashPassword(body.password), body.fullName.trim(), now, now]
       );
 
       await tx.execute(

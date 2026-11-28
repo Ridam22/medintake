@@ -196,7 +196,7 @@ router.post("/draft", async (req, res, next) => {
         appointmentId = newUuid();
         await tx.execute(
           `INSERT INTO appointments (id, patient_id, doctor_id, department_id, appointment_date, status, intake_status, review_status, reviewed_by_doctor, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, 'scheduled', 'draft', 'routine_review', 0, $6, $7)`,
+           VALUES ($1, $2, $3, $4, $5, 'scheduled', 'draft', 'routine_review', FALSE, $6, $7)`,
           [
             appointmentId,
             patientId,
@@ -346,8 +346,15 @@ router.post("/submit", async (req, res, next) => {
         const tempPass = newUuid();
         await tx.execute(
           `INSERT INTO users (id, auth_user_id, email, password_hash, full_name, role, admin_scope, is_active, created_at, updated_at)
-           VALUES ($1, NULL, $2, $3, $4, 'patient', NULL, 1, $5, $6)`,
-          [newUserId, email, hashPassword(tempPass), parsed.personalInfo.fullName.trim(), now, now]
+           VALUES ($1, NULL, $2, $3, $4, 'patient', NULL, TRUE, $5, $6)`,
+          [
+            newUserId,
+            email,
+            await hashPassword(tempPass),
+            parsed.personalInfo.fullName.trim(),
+            now,
+            now,
+          ]
         );
         await tx.execute(
           `INSERT INTO patients (id, user_id, patient_code, full_name, date_of_birth, gender, phone, email, created_at, updated_at)
@@ -383,7 +390,7 @@ router.post("/submit", async (req, res, next) => {
         appointmentId = newUuid();
         await tx.execute(
           `INSERT INTO appointments (id, patient_id, doctor_id, department_id, appointment_date, status, intake_status, review_status, reviewed_by_doctor, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, 'scheduled', 'submitted', 'routine_review', 0, $6, $7)`,
+           VALUES ($1, $2, $3, $4, $5, 'scheduled', 'submitted', 'routine_review', FALSE, $6, $7)`,
           [
             appointmentId,
             patientId,
@@ -523,7 +530,7 @@ router.post("/submit", async (req, res, next) => {
       // Record consent
       await tx.execute(
         `INSERT INTO consents (id, patient_id, intake_form_id, consent_type, consent_version, consent_given, consent_text, ip_address, user_agent, consented_at, created_at, updated_at)
-         VALUES ($1, $2, $3, 'dpdp_previsit_intake_and_ai_brief', '1.0', 1, $4, $5, $6, $7, $8, $9)`,
+         VALUES ($1, $2, $3, 'dpdp_previsit_intake_and_ai_brief', '1.0', TRUE, $4, $5, $6, $7, $8, $9)`,
         [
           newUuid(),
           patientId,

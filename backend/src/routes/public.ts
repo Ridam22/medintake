@@ -7,7 +7,7 @@ const router = Router();
 router.get("/departments", async (req, res, next) => {
   try {
     const rows = await req.db.query(
-      `SELECT id, name, code, description FROM departments WHERE is_active = 1 ORDER BY name ASC`
+      `SELECT id, name, code, description FROM departments WHERE is_active = TRUE ORDER BY name ASC`
     );
     res.json({ departments: rows });
   } catch (err) {
@@ -22,12 +22,12 @@ router.get("/doctors", async (req, res, next) => {
       ? `SELECT d.id, d.full_name, d.specialty, d.department_id, dep.name as department_name
          FROM doctors d
          JOIN departments dep ON dep.id = d.department_id
-         WHERE d.is_active = 1 AND d.department_id = $1
+         WHERE d.is_active = TRUE AND d.department_id = $1
          ORDER BY d.full_name ASC`
       : `SELECT d.id, d.full_name, d.specialty, d.department_id, dep.name as department_name
          FROM doctors d
          JOIN departments dep ON dep.id = d.department_id
-         WHERE d.is_active = 1
+         WHERE d.is_active = TRUE
          ORDER BY d.full_name ASC`;
 
     const rows = await req.db.query(sql, departmentId ? [departmentId] : []);
@@ -42,14 +42,14 @@ router.get("/questionnaire", async (req, res, next) => {
     const departmentId = typeof req.query.departmentId === "string" ? req.query.departmentId : null;
     let row = departmentId
       ? await req.db.queryOne<Record<string, unknown>>(
-          `SELECT * FROM questionnaire_configs WHERE is_active = 1 AND department_id = $1 ORDER BY version DESC LIMIT 1`,
+          `SELECT * FROM questionnaire_configs WHERE is_active = TRUE AND department_id = $1 ORDER BY version DESC LIMIT 1`,
           [departmentId]
         )
       : null;
 
     if (!row) {
       row = await req.db.queryOne<Record<string, unknown>>(
-        `SELECT * FROM questionnaire_configs WHERE is_active = 1 AND department_id IS NULL ORDER BY version DESC LIMIT 1`
+        `SELECT * FROM questionnaire_configs WHERE is_active = TRUE AND department_id IS NULL ORDER BY version DESC LIMIT 1`
       );
     }
 

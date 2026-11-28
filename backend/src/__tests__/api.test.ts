@@ -11,13 +11,14 @@ let db: DbClient;
 
 async function api(
   path: string,
-  options: { method?: string; token?: string; body?: unknown } = {}
+  options: { method?: string; token?: string; body?: unknown; forwardedIp?: string } = {}
 ): Promise<{ status: number; data: Record<string, any> }> {
   const res = await fetch(`${baseUrl}${path}`, {
     method: options.method || "GET",
     headers: {
       "Content-Type": "application/json",
       ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+      ...(options.forwardedIp ? { "X-Forwarded-For": options.forwardedIp } : {}),
     },
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
@@ -28,7 +29,10 @@ async function api(
 describe("MedIntake Backend API Integration Tests", () => {
   before(async () => {
     db = await createTestDb();
+    const previousNodeEnv = env.nodeEnv;
+    env.nodeEnv = "production";
     const app = createApp(db);
+    env.nodeEnv = previousNodeEnv;
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
         const addr = server.address();
@@ -318,6 +322,19 @@ describe("MedIntake Backend API Integration Tests", () => {
     assert.equal(adminLogin.status, 200);
     const adminToken = adminLogin.data.token;
 
+    const doctorWithoutPassword = await api("/api/admin/doctors", {
+      method: "POST",
+      token: adminToken,
+      body: {
+        fullName: "Dr. Missing Password",
+        email: "missing.password@example.com",
+        departmentId: "11111111-1111-4111-8111-111111111101",
+        specialty: "General Medicine",
+        licenseNumber: "MISSING-PASSWORD-2026",
+      },
+    });
+    assert.equal(doctorWithoutPassword.status, 400);
+
     const overview = await api("/api/admin/overview", { token: adminToken });
     assert.equal(overview.status, 200);
     assert.ok(overview.data.stats.totalDoctors >= 3);
@@ -443,5 +460,25 @@ describe("MedIntake Backend API Integration Tests", () => {
       (item: any) => item.appointmentId === result.data.appointmentId
     );
     assert.ok(retriedSubmission.brief);
+  });
+
+  it("rate-limits repeated failed login attempts by client IP", async () => {
+    const forwardedIp = "203.0.113.42";
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const failedLogin = await api("/api/auth/login", {
+        method: "POST",
+        forwardedIp,
+        body: { email: "unknown@example.com", password: "incorrect" },
+      });
+      assert.equal(failedLogin.status, 401);
+    }
+
+    const blockedLogin = await api("/api/auth/login", {
+      method: "POST",
+      forwardedIp,
+      body: { email: "unknown@example.com", password: "incorrect" },
+    });
+    assert.equal(blockedLogin.status, 429);
+    assert.equal(blockedLogin.data.error.code, "LOGIN_RATE_LIMITED");
   });
 });

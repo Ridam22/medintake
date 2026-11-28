@@ -156,7 +156,7 @@ export async function evaluateAndPersistTriage(
 
   // Load clinician-approved active rules for this department or global (department_id IS NULL)
   const rawRules = await db.query<Record<string, unknown>>(
-    `SELECT * FROM triage_rules WHERE is_active = 1 AND (department_id IS NULL OR department_id = $1)`,
+    `SELECT * FROM triage_rules WHERE is_active = TRUE AND (department_id IS NULL OR department_id = $1)`,
     [payload.departmentId]
   );
 
@@ -274,7 +274,7 @@ export async function evaluateAndPersistTriage(
   for (const f of flags) {
     await db.execute(
       `INSERT INTO triage_flags (id, appointment_id, intake_form_id, rule_id, flag_type, severity_status, reason, details, is_resolved, resolved_by, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, NULL, $9, $10)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, NULL, $9, $10)`,
       [
         newUuid(),
         payload.appointmentId,

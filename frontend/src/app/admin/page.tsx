@@ -64,7 +64,7 @@ export default function AdminDashboardPage() {
   const [docForm, setDocForm] = useState({
     fullName: "",
     email: "",
-    password: "DoctorDemo@2026",
+    password: "",
     departmentId: "",
     specialty: "",
     licenseNumber: "",
@@ -178,7 +178,7 @@ export default function AdminDashboardPage() {
         setDocForm({
           fullName: "",
           email: "",
-          password: "DoctorDemo@2026",
+          password: "",
           departmentId: departments[0]?.id || "",
           specialty: "",
           licenseNumber: "",
@@ -194,7 +194,7 @@ export default function AdminDashboardPage() {
         setDocForm({
           fullName: "",
           email: "",
-          password: "DoctorDemo@2026",
+          password: "",
           departmentId: departments[0]?.id || "",
           specialty: "",
           licenseNumber: "",

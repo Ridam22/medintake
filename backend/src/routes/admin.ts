@@ -13,7 +13,7 @@ router.get("/overview", async (req, res, next) => {
     const [patientsCount, doctorsCount, apptsCount, pendingCount, approvedBriefsCount] =
       await Promise.all([
         req.db.queryOne<{ c: number | string }>(`SELECT COUNT(*) as c FROM patients`),
-        req.db.queryOne<{ c: number | string }>(`SELECT COUNT(*) as c FROM doctors WHERE is_active = 1`),
+        req.db.queryOne<{ c: number | string }>(`SELECT COUNT(*) as c FROM doctors WHERE is_active = TRUE`),
         req.db.queryOne<{ c: number | string }>(`SELECT COUNT(*) as c FROM appointments`),
         req.db.queryOne<{ c: number | string }>(
           `SELECT COUNT(*) as c FROM appointments WHERE intake_status != 'submitted'`
@@ -99,7 +99,7 @@ router.get("/doctors", async (req, res, next) => {
 const createDoctorSchema = z.object({
   fullName: z.string().min(2),
   email: z.string().email(),
-  password: z.string().min(8).default("DoctorDemo@2026"),
+  password: z.string().min(8).max(100),
   departmentId: z.string().uuid(),
   specialty: z.string().min(2),
   licenseNumber: z.string().min(3),
@@ -123,12 +123,12 @@ router.post("/doctors", async (req, res, next) => {
     await req.db.transaction(async (tx) => {
       await tx.execute(
         `INSERT INTO users (id, auth_user_id, email, password_hash, full_name, role, admin_scope, is_active, created_at, updated_at)
-         VALUES ($1, NULL, $2, $3, $4, 'doctor', NULL, 1, $5, $6)`,
-        [userId, email, hashPassword(body.password), body.fullName.trim(), now, now]
+         VALUES ($1, NULL, $2, $3, $4, 'doctor', NULL, TRUE, $5, $6)`,
+        [userId, email, await hashPassword(body.password), body.fullName.trim(), now, now]
       );
       await tx.execute(
         `INSERT INTO doctors (id, user_id, department_id, full_name, email, specialty, license_number, phone, is_active, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $10)`,
         [
           doctorId,
           userId,
@@ -292,7 +292,7 @@ router.post("/appointments", async (req, res, next) => {
 
     await req.db.execute(
       `INSERT INTO appointments (id, patient_id, doctor_id, department_id, appointment_date, status, intake_status, review_status, reviewed_by_doctor, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, 'scheduled', 'pending', 'routine_review', 0, $6, $7)`,
+       VALUES ($1, $2, $3, $4, $5, 'scheduled', 'pending', 'routine_review', FALSE, $6, $7)`,
       [id, body.patientId, body.doctorId, body.departmentId, body.appointmentDate, now, now]
     );
 
@@ -389,7 +389,7 @@ router.post("/departments", async (req, res, next) => {
     const now = new Date().toISOString();
     await req.db.execute(
       `INSERT INTO departments (id, name, code, description, is_active, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, 1, $5, $6)`,
+       VALUES ($1, $2, $3, $4, TRUE, $5, $6)`,
       [id, body.name.trim(), body.code.trim().toUpperCase(), body.description?.trim() || null, now, now]
     );
     await recordAuditLog(req.db, {
