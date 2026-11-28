@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: medintake-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DB_MODE
+        value: postgres
+      - key: FRONTEND_URL
+        value: https://medintake-jjkp.netlify.app
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false

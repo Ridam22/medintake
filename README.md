@@ -113,6 +113,16 @@ Do not use the legacy Supabase `auth.uid()` RLS migration for this custom JWT/RB
 
 ---
 
+## Deployment Configuration
+
+The root `netlify.toml` configures the Next.js frontend with base directory `frontend`, build command `npm run build`, publish directory `.next`, and `@netlify/plugin-nextjs`. Set the Netlify environment variable `NEXT_PUBLIC_API_URL` to `https://<your-render-service>.onrender.com/api` (replace the hostname with the URL assigned by Render; do not add a trailing slash).
+
+The root `render.yaml` defines the backend web service: root directory `backend`, build command `npm ci && npm run build`, start command `npm start`, and health check `/api/health`. Before its first start, supply `DATABASE_URL` for the runtime PostgreSQL role and `REDIS_URL` for the shared Redis instance, apply the schema as described above, and run the initial administrator bootstrap. The blueprint generates `JWT_SECRET` and sets the production database mode and frontend CORS origin.
+
+No deployment is triggered by these files; create/sync the Render service and deploy the Netlify site separately when ready.
+
+---
+
 ## Synthetic Demo Accounts
 
 Patients use `/patient/login` and their dashboard at `/patient`. Doctors and administrators use `/staff/login`; doctors land at `/doctor`, and administrators land at `/admin`. Each portal checks the authenticated role and redirects users to the correct dashboard.
