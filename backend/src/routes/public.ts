@@ -6,9 +6,7 @@ const router = Router();
 
 router.get("/departments", async (req, res, next) => {
   try {
-    const rows = await req.db.query(
-      `SELECT id, name, code, description FROM departments WHERE is_active = TRUE ORDER BY name ASC`
-    );
+    const rows = await req.db.find("departments", { is_active: true }, { sort: { name: 1 } });
     res.json({ departments: rows });
   } catch (err) {
     next(err);
@@ -18,19 +16,22 @@ router.get("/departments", async (req, res, next) => {
 router.get("/doctors", async (req, res, next) => {
   try {
     const departmentId = typeof req.query.departmentId === "string" ? req.query.departmentId : null;
-    const sql = departmentId
-      ? `SELECT d.id, d.full_name, d.specialty, d.department_id, dep.name as department_name
-         FROM doctors d
-         JOIN departments dep ON dep.id = d.department_id
-         WHERE d.is_active = TRUE AND d.department_id = $1
-         ORDER BY d.full_name ASC`
-      : `SELECT d.id, d.full_name, d.specialty, d.department_id, dep.name as department_name
-         FROM doctors d
-         JOIN departments dep ON dep.id = d.department_id
-         WHERE d.is_active = TRUE
-         ORDER BY d.full_name ASC`;
-
-    const rows = await req.db.query(sql, departmentId ? [departmentId] : []);
+    const doctors = await req.db.find(
+      "doctors",
+      departmentId ? { is_active: true, department_id: departmentId } : { is_active: true },
+      { sort: { full_name: 1 } }
+    );
+    const departments = await req.db.find("departments");
+    const departmentNames = new Map(departments.map((department) => [department.id, department.name]));
+    const rows = doctors
+      .filter((doctor) => departmentNames.has(String(doctor.department_id)))
+      .map((doctor) => ({
+        id: doctor.id,
+        full_name: doctor.full_name,
+        specialty: doctor.specialty,
+        department_id: doctor.department_id,
+        department_name: departmentNames.get(String(doctor.department_id)),
+      }));
     res.json({ doctors: rows });
   } catch (err) {
     next(err);
@@ -41,16 +42,22 @@ router.get("/questionnaire", async (req, res, next) => {
   try {
     const departmentId = typeof req.query.departmentId === "string" ? req.query.departmentId : null;
     let row = departmentId
-      ? await req.db.queryOne<Record<string, unknown>>(
-          `SELECT * FROM questionnaire_configs WHERE is_active = TRUE AND department_id = $1 ORDER BY version DESC LIMIT 1`,
-          [departmentId]
-        )
+      ? (
+          await req.db.find<Record<string, unknown>>(
+            "questionnaire_configs",
+            { is_active: true, department_id: departmentId },
+            { sort: { version: -1 }, limit: 1 }
+          )
+        )[0] ?? null
       : null;
 
     if (!row) {
-      row = await req.db.queryOne<Record<string, unknown>>(
-        `SELECT * FROM questionnaire_configs WHERE is_active = TRUE AND department_id IS NULL ORDER BY version DESC LIMIT 1`
+      const defaults = await req.db.find<Record<string, unknown>>(
+        "questionnaire_configs",
+        { is_active: true, department_id: null },
+        { sort: { version: -1 }, limit: 1 }
       );
+      row = defaults[0] ?? null;
     }
 
     if (!row) {

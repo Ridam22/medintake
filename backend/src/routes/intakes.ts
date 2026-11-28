@@ -106,16 +106,17 @@ async function resolveDoctorAndDept(
   doctorId: string,
   departmentId: string
 ) {
-  const doctor = await req.db.queryOne<{ id: string; department_id: string; is_active: number | boolean }>(
-    `SELECT id, department_id, is_active FROM doctors WHERE id = $1`,
-    [doctorId]
-  );
+  const doctor = await req.db.findOne<{
+    id: string;
+    department_id: string;
+    is_active: number | boolean;
+  }>("doctors", { id: doctorId });
   if (!doctor || !doctor.is_active) {
     throw new AppError(400, "INVALID_DOCTOR", "Selected doctor is invalid or inactive.");
   }
-  const dept = await req.db.queryOne<{ id: string; is_active: number | boolean }>(
-    `SELECT id, is_active FROM departments WHERE id = $1`,
-    [departmentId]
+  const dept = await req.db.findOne<{ id: string; is_active: number | boolean }>(
+    "departments",
+    { id: departmentId }
   );
   if (!dept || !dept.is_active) {
     throw new AppError(400, "INVALID_DEPARTMENT", "Selected department is invalid or inactive.");
@@ -138,13 +139,13 @@ router.post("/draft", async (req, res, next) => {
     const result = await req.db.transaction(async (tx) => {
       // Check if logged-in patient exists
       let existingPatient = authUserId
-        ? await tx.queryOne<{ id: string }>(`SELECT id FROM patients WHERE user_id = $1`, [authUserId])
+        ? await tx.findOne<{ id: string }>("patients", { user_id: authUserId })
         : null;
 
       if (!existingPatient) {
-        const userWithEmail = await tx.queryOne<{ id: string; role: string }>(
-          `SELECT id, role FROM users WHERE LOWER(email) = $1`,
-          [email]
+        const userWithEmail = await tx.findOne<{ id: string; role: string }>(
+          "users",
+          { email }
         );
         if (userWithEmail && userWithEmail.role !== "patient") {
           throw new AppError(
@@ -153,10 +154,7 @@ router.post("/draft", async (req, res, next) => {
             "This email belongs to a staff account. Please use a patient email address."
           );
         }
-        existingPatient = await tx.queryOne<{ id: string }>(
-          `SELECT id FROM patients WHERE LOWER(email) = $1`,
-          [email]
-        );
+        existingPatient = await tx.findOne<{ id: string }>("patients", { email });
       }
 
       if (existingPatient) {
@@ -164,28 +162,24 @@ router.post("/draft", async (req, res, next) => {
       } else {
         patientId = newUuid();
         const patientCode = `PAT-${Math.floor(100000 + Math.random() * 900000)}`;
-        await tx.execute(
-          `INSERT INTO patients (id, user_id, patient_code, full_name, date_of_birth, gender, phone, email, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-          [
-            patientId,
-            null,
-            patientCode,
-            parsed.personalInfo.fullName.trim(),
-            parsed.personalInfo.dateOfBirth,
-            parsed.personalInfo.gender || null,
-            parsed.personalInfo.phone.trim(),
-            email,
-            now,
-            now,
-          ]
-        );
+        await tx.insertOne("patients", {
+          id: patientId,
+          user_id: null,
+          patient_code: patientCode,
+          full_name: parsed.personalInfo.fullName.trim(),
+          date_of_birth: parsed.personalInfo.dateOfBirth,
+          gender: parsed.personalInfo.gender || null,
+          phone: parsed.personalInfo.phone.trim(),
+          email,
+          created_at: now,
+          updated_at: now,
+        });
       }
 
       if (appointmentId) {
-        const existingAppt = await tx.queryOne<{ id: string; patient_id: string }>(
-          `SELECT id, patient_id FROM appointments WHERE id = $1`,
-          [appointmentId]
+        const existingAppt = await tx.findOne<{ id: string; patient_id: string }>(
+          "appointments",
+          { id: appointmentId }
         );
         if (!existingAppt || existingAppt.patient_id !== patientId) {
           appointmentId = undefined;
@@ -194,67 +188,65 @@ router.post("/draft", async (req, res, next) => {
 
       if (!appointmentId) {
         appointmentId = newUuid();
-        await tx.execute(
-          `INSERT INTO appointments (id, patient_id, doctor_id, department_id, appointment_date, status, intake_status, review_status, reviewed_by_doctor, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, 'scheduled', 'draft', 'routine_review', FALSE, $6, $7)`,
-          [
-            appointmentId,
-            patientId,
-            parsed.personalInfo.doctorId,
-            parsed.personalInfo.departmentId,
-            parsed.personalInfo.appointmentDate,
-            now,
-            now,
-          ]
-        );
+        await tx.insertOne("appointments", {
+          id: appointmentId,
+          patient_id: patientId,
+          doctor_id: parsed.personalInfo.doctorId,
+          department_id: parsed.personalInfo.departmentId,
+          appointment_date: parsed.personalInfo.appointmentDate,
+          status: "scheduled",
+          intake_status: "draft",
+          review_status: "routine_review",
+          reviewed_by_doctor: false,
+          reviewed_at: null,
+          created_at: now,
+          updated_at: now,
+        });
       } else {
-        await tx.execute(
-          `UPDATE appointments SET doctor_id = $1, department_id = $2, appointment_date = $3, intake_status = 'draft', updated_at = $4 WHERE id = $5`,
-          [
-            parsed.personalInfo.doctorId,
-            parsed.personalInfo.departmentId,
-            parsed.personalInfo.appointmentDate,
-            now,
-            appointmentId,
-          ]
+        await tx.updateOne(
+          "appointments",
+          { id: appointmentId },
+          {
+            doctor_id: parsed.personalInfo.doctorId,
+            department_id: parsed.personalInfo.departmentId,
+            appointment_date: parsed.personalInfo.appointmentDate,
+            intake_status: "draft",
+            updated_at: now,
+          }
         );
       }
 
-      const existingForm = await tx.queryOne<{ id: string }>(
-        `SELECT id FROM intake_forms WHERE appointment_id = $1`,
-        [appointmentId]
-      );
+      const existingForm = await tx.findOne<{ id: string }>("intake_forms", {
+        appointment_id: appointmentId,
+      });
 
       if (existingForm) {
         intakeFormId = existingForm.id;
-        await tx.execute(
-          `UPDATE intake_forms SET submission_status = 'draft', chief_complaint = $1, symptoms = $2, additional_info = $3, raw_responses = $4, updated_at = $5 WHERE id = $6`,
-          [
-            JSON.stringify(parsed.chiefComplaint),
-            JSON.stringify(parsed.symptoms),
-            JSON.stringify(parsed.additionalInfo),
-            JSON.stringify(parsed),
-            now,
-            intakeFormId,
-          ]
-        );
+        await tx.updateOne("intake_forms", { id: intakeFormId }, {
+          submission_status: "draft",
+          chief_complaint: parsed.chiefComplaint,
+          symptoms: parsed.symptoms,
+          additional_info: parsed.additionalInfo,
+          raw_responses: parsed,
+          updated_at: now,
+        });
       } else {
         intakeFormId = newUuid();
-        await tx.execute(
-          `INSERT INTO intake_forms (id, appointment_id, patient_id, schema_version, submission_status, chief_complaint, symptoms, additional_info, raw_responses, missing_fields, inconsistencies, created_at, updated_at)
-           VALUES ($1, $2, $3, 1, 'draft', $4, $5, $6, $7, '[]', '[]', $8, $9)`,
-          [
-            intakeFormId,
-            appointmentId,
-            patientId,
-            JSON.stringify(parsed.chiefComplaint),
-            JSON.stringify(parsed.symptoms),
-            JSON.stringify(parsed.additionalInfo),
-            JSON.stringify(parsed),
-            now,
-            now,
-          ]
-        );
+        await tx.insertOne("intake_forms", {
+          id: intakeFormId,
+          appointment_id: appointmentId,
+          patient_id: patientId,
+          schema_version: 1,
+          submission_status: "draft",
+          chief_complaint: parsed.chiefComplaint,
+          symptoms: parsed.symptoms,
+          additional_info: parsed.additionalInfo,
+          raw_responses: parsed,
+          missing_fields: [],
+          inconsistencies: [],
+          created_at: now,
+          updated_at: now,
+        });
       }
 
       return { appointmentId, intakeFormId, patientId };
@@ -296,16 +288,16 @@ router.post("/submit", async (req, res, next) => {
 
     const submissionResult = await req.db.transaction(async (tx) => {
       let patient = authUserId
-        ? await tx.queryOne<{ id: string; patient_code: string; user_id: string | null }>(
-            `SELECT id, patient_code, user_id FROM patients WHERE user_id = $1`,
-            [authUserId]
+        ? await tx.findOne<{ id: string; patient_code: string; user_id: string | null }>(
+            "patients",
+            { user_id: authUserId }
           )
         : null;
 
       if (!patient) {
-        const userWithEmail = await tx.queryOne<{ id: string; role: string }>(
-          `SELECT id, role FROM users WHERE LOWER(email) = $1`,
-          [email]
+        const userWithEmail = await tx.findOne<{ id: string; role: string }>(
+          "users",
+          { email }
         );
         if (userWithEmail && userWithEmail.role !== "patient") {
           throw new AppError(
@@ -314,9 +306,9 @@ router.post("/submit", async (req, res, next) => {
             "This email belongs to a clinician or administrator account. Please enter the patient's email."
           );
         }
-        patient = await tx.queryOne<{ id: string; patient_code: string; user_id: string | null }>(
-          `SELECT id, patient_code, user_id FROM patients WHERE LOWER(email) = $1`,
-          [email]
+        patient = await tx.findOne<{ id: string; patient_code: string; user_id: string | null }>(
+          "patients",
+          { email }
         );
       }
 
@@ -327,59 +319,50 @@ router.post("/submit", async (req, res, next) => {
       if (patient) {
         patientId = patient.id;
         patientCode = patient.patient_code;
-        await tx.execute(
-          `UPDATE patients SET full_name = $1, date_of_birth = $2, gender = $3, phone = $4, updated_at = $5 WHERE id = $6`,
-          [
-            parsed.personalInfo.fullName.trim(),
-            parsed.personalInfo.dateOfBirth,
-            parsed.personalInfo.gender || null,
-            parsed.personalInfo.phone.trim(),
-            now,
-            patientId,
-          ]
-        );
+        await tx.updateOne("patients", { id: patientId }, {
+          full_name: parsed.personalInfo.fullName.trim(),
+          date_of_birth: parsed.personalInfo.dateOfBirth,
+          gender: parsed.personalInfo.gender || null,
+          phone: parsed.personalInfo.phone.trim(),
+          updated_at: now,
+        });
       } else {
         patientId = newUuid();
         patientCode = `PAT-${Math.floor(100000 + Math.random() * 900000)}`;
         const newUserId = newUuid();
         // Provision a patient portal user so the patient can track their own submission
         const tempPass = newUuid();
-        await tx.execute(
-          `INSERT INTO users (id, auth_user_id, email, password_hash, full_name, role, admin_scope, is_active, created_at, updated_at)
-           VALUES ($1, NULL, $2, $3, $4, 'patient', NULL, TRUE, $5, $6)`,
-          [
-            newUserId,
-            email,
-            await hashPassword(tempPass),
-            parsed.personalInfo.fullName.trim(),
-            now,
-            now,
-          ]
-        );
-        await tx.execute(
-          `INSERT INTO patients (id, user_id, patient_code, full_name, date_of_birth, gender, phone, email, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-          [
-            patientId,
-            newUserId,
-            patientCode,
-            parsed.personalInfo.fullName.trim(),
-            parsed.personalInfo.dateOfBirth,
-            parsed.personalInfo.gender || null,
-            parsed.personalInfo.phone.trim(),
-            email,
-            now,
-            now,
-          ]
-        );
+        await tx.insertOne("users", {
+          id: newUserId,
+          email,
+          password_hash: await hashPassword(tempPass),
+          full_name: parsed.personalInfo.fullName.trim(),
+          role: "patient",
+          admin_scope: null,
+          is_active: true,
+          created_at: now,
+          updated_at: now,
+        });
+        await tx.insertOne("patients", {
+          id: patientId,
+          user_id: newUserId,
+          patient_code: patientCode,
+          full_name: parsed.personalInfo.fullName.trim(),
+          date_of_birth: parsed.personalInfo.dateOfBirth,
+          gender: parsed.personalInfo.gender || null,
+          phone: parsed.personalInfo.phone.trim(),
+          email,
+          created_at: now,
+          updated_at: now,
+        });
         portalToken = signAuthToken({ id: newUserId, email, role: "patient" });
       }
 
       let appointmentId = parsed.appointmentId;
       if (appointmentId) {
-        const existingAppt = await tx.queryOne<{ id: string; patient_id: string }>(
-          `SELECT id, patient_id FROM appointments WHERE id = $1`,
-          [appointmentId]
+        const existingAppt = await tx.findOne<{ id: string; patient_id: string }>(
+          "appointments",
+          { id: appointmentId }
         );
         if (!existingAppt || existingAppt.patient_id !== patientId) {
           appointmentId = undefined;
@@ -388,121 +371,104 @@ router.post("/submit", async (req, res, next) => {
 
       if (!appointmentId) {
         appointmentId = newUuid();
-        await tx.execute(
-          `INSERT INTO appointments (id, patient_id, doctor_id, department_id, appointment_date, status, intake_status, review_status, reviewed_by_doctor, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, 'scheduled', 'submitted', 'routine_review', FALSE, $6, $7)`,
-          [
-            appointmentId,
-            patientId,
-            parsed.personalInfo.doctorId,
-            parsed.personalInfo.departmentId,
-            parsed.personalInfo.appointmentDate,
-            now,
-            now,
-          ]
-        );
+        await tx.insertOne("appointments", {
+          id: appointmentId,
+          patient_id: patientId,
+          doctor_id: parsed.personalInfo.doctorId,
+          department_id: parsed.personalInfo.departmentId,
+          appointment_date: parsed.personalInfo.appointmentDate,
+          status: "scheduled",
+          intake_status: "submitted",
+          review_status: "routine_review",
+          reviewed_by_doctor: false,
+          reviewed_at: null,
+          created_at: now,
+          updated_at: now,
+        });
       } else {
-        await tx.execute(
-          `UPDATE appointments SET doctor_id = $1, department_id = $2, appointment_date = $3, intake_status = 'submitted', updated_at = $4 WHERE id = $5`,
-          [
-            parsed.personalInfo.doctorId,
-            parsed.personalInfo.departmentId,
-            parsed.personalInfo.appointmentDate,
-            now,
-            appointmentId,
-          ]
-        );
+        await tx.updateOne("appointments", { id: appointmentId }, {
+          doctor_id: parsed.personalInfo.doctorId,
+          department_id: parsed.personalInfo.departmentId,
+          appointment_date: parsed.personalInfo.appointmentDate,
+          intake_status: "submitted",
+          updated_at: now,
+        });
       }
 
-      const existingForm = await tx.queryOne<{ id: string }>(
-        `SELECT id FROM intake_forms WHERE appointment_id = $1`,
-        [appointmentId]
-      );
+      const existingForm = await tx.findOne<{ id: string }>("intake_forms", {
+        appointment_id: appointmentId,
+      });
 
       const intakeFormId = existingForm?.id ?? newUuid();
 
       if (existingForm) {
-        await tx.execute(
-          `UPDATE intake_forms
-           SET submission_status = 'submitted', chief_complaint = $1, symptoms = $2, additional_info = $3,
-               raw_responses = $4, completion_duration_seconds = $5, submitted_at = $6, updated_at = $7
-           WHERE id = $8`,
-          [
-            JSON.stringify(parsed.chiefComplaint),
-            JSON.stringify(parsed.symptoms),
-            JSON.stringify(parsed.additionalInfo),
-            JSON.stringify(parsed),
-            parsed.completionDurationSeconds ?? null,
-            now,
-            now,
-            intakeFormId,
-          ]
-        );
+        await tx.updateOne("intake_forms", { id: intakeFormId }, {
+          submission_status: "submitted",
+          chief_complaint: parsed.chiefComplaint,
+          symptoms: parsed.symptoms,
+          additional_info: parsed.additionalInfo,
+          raw_responses: parsed,
+          completion_duration_seconds: parsed.completionDurationSeconds ?? null,
+          submitted_at: now,
+          updated_at: now,
+        });
       } else {
-        await tx.execute(
-          `INSERT INTO intake_forms (id, appointment_id, patient_id, schema_version, submission_status, chief_complaint, symptoms, additional_info, raw_responses, missing_fields, inconsistencies, completion_duration_seconds, submitted_at, created_at, updated_at)
-           VALUES ($1, $2, $3, 1, 'submitted', $4, $5, $6, $7, '[]', '[]', $8, $9, $10, $11)`,
-          [
-            intakeFormId,
-            appointmentId,
-            patientId,
-            JSON.stringify(parsed.chiefComplaint),
-            JSON.stringify(parsed.symptoms),
-            JSON.stringify(parsed.additionalInfo),
-            JSON.stringify(parsed),
-            parsed.completionDurationSeconds ?? null,
-            now,
-            now,
-            now,
-          ]
-        );
+        await tx.insertOne("intake_forms", {
+          id: intakeFormId,
+          appointment_id: appointmentId,
+          patient_id: patientId,
+          schema_version: 1,
+          submission_status: "submitted",
+          chief_complaint: parsed.chiefComplaint,
+          symptoms: parsed.symptoms,
+          additional_info: parsed.additionalInfo,
+          raw_responses: parsed,
+          missing_fields: [],
+          inconsistencies: [],
+          completion_duration_seconds: parsed.completionDurationSeconds ?? null,
+          submitted_at: now,
+          created_at: now,
+          updated_at: now,
+        });
       }
 
       // Upsert medical_histories
-      await tx.execute(`DELETE FROM medical_histories WHERE intake_form_id = $1`, [intakeFormId]);
-      await tx.execute(
-        `INSERT INTO medical_histories (id, intake_form_id, patient_id, diagnosed_conditions, previous_hospitalizations, previous_surgeries, family_medical_history, unknown_status, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [
-          newUuid(),
-          intakeFormId,
-          patientId,
-          JSON.stringify(parsed.medicalHistory.diagnosedConditions),
-          JSON.stringify(parsed.medicalHistory.previousHospitalizations),
-          JSON.stringify(parsed.medicalHistory.previousSurgeries),
-          parsed.medicalHistory.familyMedicalHistory || "",
-          JSON.stringify(parsed.medicalHistory.unknownStatus || {}),
-          now,
-          now,
-        ]
-      );
+      await tx.deleteMany("medical_histories", { intake_form_id: intakeFormId });
+      await tx.insertOne("medical_histories", {
+        id: newUuid(),
+        intake_form_id: intakeFormId,
+        patient_id: patientId,
+        diagnosed_conditions: parsed.medicalHistory.diagnosedConditions,
+        previous_hospitalizations: parsed.medicalHistory.previousHospitalizations,
+        previous_surgeries: parsed.medicalHistory.previousSurgeries,
+        family_medical_history: parsed.medicalHistory.familyMedicalHistory || "",
+        unknown_status: parsed.medicalHistory.unknownStatus || {},
+        created_at: now,
+        updated_at: now,
+      });
 
       // Replace medications
-      await tx.execute(`DELETE FROM medications WHERE intake_form_id = $1`, [intakeFormId]);
+      await tx.deleteMany("medications", { intake_form_id: intakeFormId });
       for (const m of parsed.medications) {
         if (!m.isUnknown && !m.medicationName.trim()) continue;
-        await tx.execute(
-          `INSERT INTO medications (id, intake_form_id, patient_id, medication_name, dosage, frequency, reason, adherence, side_effects, is_unknown, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-          [
-            newUuid(),
-            intakeFormId,
-            patientId,
-            m.isUnknown ? "Unknown" : m.medicationName.trim(),
-            m.dosage || null,
-            m.frequency || null,
-            m.reason || null,
-            m.adherence || null,
-            m.sideEffects || null,
-            m.isUnknown ? 1 : 0,
-            now,
-            now,
-          ]
-        );
+        await tx.insertOne("medications", {
+          id: newUuid(),
+          intake_form_id: intakeFormId,
+          patient_id: patientId,
+          medication_name: m.isUnknown ? "Unknown" : m.medicationName.trim(),
+          dosage: m.dosage || null,
+          frequency: m.frequency || null,
+          reason: m.reason || null,
+          adherence: m.adherence || null,
+          side_effects: m.sideEffects || null,
+          is_unknown: m.isUnknown,
+          created_at: now,
+          updated_at: now,
+        });
       }
 
       // Replace allergies
-      await tx.execute(`DELETE FROM allergies WHERE intake_form_id = $1`, [intakeFormId]);
+      await tx.deleteMany("allergies", { intake_form_id: intakeFormId });
       for (const a of parsed.allergies) {
         const allergenName =
           a.allergyStatus === "none_known"
@@ -510,40 +476,35 @@ router.post("/submit", async (req, res, next) => {
             : a.allergyStatus === "unknown"
               ? "Allergy status unknown"
               : a.allergen.trim() || "Unspecified allergen";
-        await tx.execute(
-          `INSERT INTO allergies (id, intake_form_id, patient_id, allergen, allergy_type, reaction, allergy_status, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-          [
-            newUuid(),
-            intakeFormId,
-            patientId,
-            allergenName,
-            a.allergyType || null,
-            a.reaction || null,
-            a.allergyStatus,
-            now,
-            now,
-          ]
-        );
+        await tx.insertOne("allergies", {
+          id: newUuid(),
+          intake_form_id: intakeFormId,
+          patient_id: patientId,
+          allergen: allergenName,
+          allergy_type: a.allergyType || null,
+          reaction: a.reaction || null,
+          allergy_status: a.allergyStatus,
+          created_at: now,
+          updated_at: now,
+        });
       }
 
       // Record consent
-      await tx.execute(
-        `INSERT INTO consents (id, patient_id, intake_form_id, consent_type, consent_version, consent_given, consent_text, ip_address, user_agent, consented_at, created_at, updated_at)
-         VALUES ($1, $2, $3, 'dpdp_previsit_intake_and_ai_brief', '1.0', TRUE, $4, $5, $6, $7, $8, $9)`,
-        [
-          newUuid(),
-          patientId,
-          intakeFormId,
-          parsed.consentText ||
-            "I consent to MedIntake collecting and organizing my submitted pre-visit health information to prepare a clinician-reviewed summary.",
-          req.ip || null,
-          req.headers["user-agent"] || null,
-          now,
-          now,
-          now,
-        ]
-      );
+      await tx.insertOne("consents", {
+        id: newUuid(),
+        patient_id: patientId,
+        intake_form_id: intakeFormId,
+        consent_type: "dpdp_previsit_intake_and_ai_brief",
+        consent_version: "1.0",
+        consent_given: true,
+        consent_text: parsed.consentText ||
+          "I consent to MedIntake collecting and organizing my submitted pre-visit health information to prepare a clinician-reviewed summary.",
+        ip_address: req.ip || null,
+        user_agent: req.headers["user-agent"] || null,
+        consented_at: now,
+        created_at: now,
+        updated_at: now,
+      });
 
       // Run rule-based triage evaluation inside the same DB state
       await evaluateAndPersistTriage(tx, {
@@ -608,36 +569,67 @@ router.get("/mine", authenticate, requireRole("patient"), async (req, res, next)
       return;
     }
 
-    const patient = await req.db.queryOne(
-      `SELECT id, patient_code, full_name, date_of_birth, gender, phone, email FROM patients WHERE id = $1`,
-      [req.user.patientId]
+    const patient = await req.db.findOne("patients", { id: req.user.patientId });
+    const appointments = await req.db.find<Record<string, unknown>>(
+      "appointments",
+      { patient_id: req.user.patientId },
+      { sort: { appointment_date: -1 } }
     );
-
-    const rows = await req.db.query<Record<string, unknown>>(
-      `SELECT a.id as appointment_id, a.appointment_date, a.status as appointment_status, a.intake_status,
-              d.full_name as doctor_name, dep.name as department_name,
-              f.id as intake_form_id, f.submission_status, f.chief_complaint, f.symptoms, f.submitted_at,
-              c.consented_at, c.consent_version,
-              pb.id as brief_id, pb.version as brief_version, pb.status as brief_status,
-              pb.provider_name as brief_provider_name, pb.model_name as brief_model_name,
-              pb.is_demo_fallback as brief_is_demo_fallback, pb.structured_content as brief_structured_content,
-              pb.clinician_notes as brief_clinician_notes, pb.generated_at as brief_generated_at,
-              pb.approved_at as brief_approved_at
-       FROM appointments a
-       JOIN doctors d ON d.id = a.doctor_id
-       JOIN departments dep ON dep.id = a.department_id
-       LEFT JOIN intake_forms f ON f.appointment_id = a.id
-       LEFT JOIN consents c ON c.intake_form_id = f.id
-       LEFT JOIN patient_briefs pb
-         ON pb.id = (
-           SELECT id FROM patient_briefs
-           WHERE appointment_id = a.id
-           ORDER BY version DESC LIMIT 1
-         )
-       WHERE a.patient_id = $1
-       ORDER BY a.appointment_date DESC`,
-      [req.user.patientId]
-    );
+    const [doctors, departments, intakes, consents, briefs] = await Promise.all([
+      req.db.find<Record<string, unknown>>("doctors"),
+      req.db.find<Record<string, unknown>>("departments"),
+      req.db.find<Record<string, unknown>>("intake_forms"),
+      req.db.find<Record<string, unknown>>("consents", {}, { sort: { consented_at: -1 } }),
+      req.db.find<Record<string, unknown>>("patient_briefs", {}, { sort: { version: -1 } }),
+    ]);
+    const doctorById = new Map(doctors.map((doctor) => [doctor.id, doctor]));
+    const departmentById = new Map(departments.map((department) => [department.id, department]));
+    const intakeByAppointment = new Map(intakes.map((intake) => [intake.appointment_id, intake]));
+    const consentByIntake = new Map<string, Record<string, unknown>>();
+    for (const consent of consents) {
+      if (!consentByIntake.has(String(consent.intake_form_id))) {
+        consentByIntake.set(String(consent.intake_form_id), consent);
+      }
+    }
+    const latestBriefByAppointment = new Map<string, Record<string, unknown>>();
+    for (const brief of briefs) {
+      if (!latestBriefByAppointment.has(String(brief.appointment_id))) {
+        latestBriefByAppointment.set(String(brief.appointment_id), brief);
+      }
+    }
+    const rows = appointments.flatMap((appointment) => {
+      const doctor = doctorById.get(appointment.doctor_id);
+      const department = departmentById.get(appointment.department_id);
+      if (!doctor || !department) return [];
+      const intake = intakeByAppointment.get(appointment.id);
+      const consent = intake ? consentByIntake.get(String(intake.id)) : null;
+      const brief = latestBriefByAppointment.get(String(appointment.id));
+      return [{
+        appointment_id: appointment.id,
+        appointment_date: appointment.appointment_date,
+        appointment_status: appointment.status,
+        intake_status: appointment.intake_status,
+        doctor_name: doctor.full_name,
+        department_name: department.name,
+        intake_form_id: intake?.id,
+        submission_status: intake?.submission_status,
+        chief_complaint: intake?.chief_complaint,
+        symptoms: intake?.symptoms,
+        submitted_at: intake?.submitted_at,
+        consented_at: consent?.consented_at,
+        consent_version: consent?.consent_version,
+        brief_id: brief?.id,
+        brief_version: brief?.version,
+        brief_status: brief?.status,
+        brief_provider_name: brief?.provider_name,
+        brief_model_name: brief?.model_name,
+        brief_is_demo_fallback: brief?.is_demo_fallback,
+        brief_structured_content: brief?.structured_content,
+        brief_clinician_notes: brief?.clinician_notes,
+        brief_generated_at: brief?.generated_at,
+        brief_approved_at: brief?.approved_at,
+      }];
+    });
 
     const submissions = rows.map((r) => ({
       appointmentId: r.appointment_id,
@@ -683,18 +675,21 @@ router.post("/:appointmentId/brief/retry", authenticate, requireRole("patient"),
     }
 
     const appointmentId = String(req.params.appointmentId);
-    const appointment = await req.db.queryOne<{ id: string }>(
-      `SELECT id FROM appointments WHERE id = $1 AND patient_id = $2`,
-      [appointmentId, patientId]
-    );
+    const appointment = await req.db.findOne<{ id: string }>("appointments", {
+      id: appointmentId,
+      patient_id: patientId,
+    });
     if (!appointment) {
       throw new AppError(404, "SUBMISSION_NOT_FOUND", "This patient submission was not found.");
     }
 
-    const existingBrief = await req.db.queryOne<{ id: string }>(
-      `SELECT id FROM patient_briefs WHERE appointment_id = $1 ORDER BY version DESC LIMIT 1`,
-      [appointmentId]
-    );
+    const existingBrief = (
+      await req.db.find<{ id: string }>(
+        "patient_briefs",
+        { appointment_id: appointmentId },
+        { sort: { version: -1 }, limit: 1 }
+      )
+    )[0] ?? null;
     if (existingBrief) {
       throw new AppError(
         409,

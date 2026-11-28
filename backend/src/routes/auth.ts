@@ -39,7 +39,7 @@ router.post("/login", loginRateLimit, async (req, res, next) => {
     const body = loginSchema.parse(req.body);
     const email = body.email.trim().toLowerCase();
 
-    const user = await req.db.queryOne<{
+    const user = await req.db.findOne<{
       id: string;
       email: string;
       password_hash: string;
@@ -47,7 +47,7 @@ router.post("/login", loginRateLimit, async (req, res, next) => {
       role: UserRole;
       admin_scope: AdminScope | null;
       is_active: number | boolean;
-    }>(`SELECT * FROM users WHERE LOWER(email) = $1`, [email]);
+    }>("users", { email });
 
     if (!user || !(await verifyPassword(body.password, user.password_hash))) {
       throw new AppError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
@@ -65,19 +65,16 @@ router.post("/login", loginRateLimit, async (req, res, next) => {
     let patientId: string | null = null;
 
     if (user.role === "doctor") {
-      const doc = await req.db.queryOne<{ id: string; is_active: number | boolean }>(
-        `SELECT id, is_active FROM doctors WHERE user_id = $1`,
-        [user.id]
+      const doc = await req.db.findOne<{ id: string; is_active: number | boolean }>(
+        "doctors",
+        { user_id: user.id }
       );
       if (!doc || !doc.is_active) {
         throw new AppError(403, "DOCTOR_DEACTIVATED", "Clinician account is currently deactivated.");
       }
       doctorId = doc.id;
     } else if (user.role === "patient") {
-      const pat = await req.db.queryOne<{ id: string }>(
-        `SELECT id FROM patients WHERE user_id = $1`,
-        [user.id]
-      );
+      const pat = await req.db.findOne<{ id: string }>("patients", { user_id: user.id });
       patientId = pat?.id ?? null;
     }
 
@@ -116,18 +113,14 @@ router.post("/register-doctor", async (req, res, next) => {
     const licenseNumber = body.licenseNumber.trim();
 
     const [existingUser, existingLicense, department] = await Promise.all([
-      req.db.queryOne<{ id: string }>(
-        `SELECT id FROM users WHERE LOWER(email) = $1`,
-        [email]
-      ),
-      req.db.queryOne<{ id: string }>(
-        `SELECT id FROM doctors WHERE LOWER(license_number) = LOWER($1)`,
-        [licenseNumber]
-      ),
-      req.db.queryOne<{ id: string }>(
-        `SELECT id FROM departments WHERE id = $1 AND is_active = TRUE`,
-        [body.departmentId]
-      ),
+      req.db.findOne<{ id: string }>("users", { email }),
+      req.db.findOne<{ id: string }>("doctors", {
+        license_number_normalized: licenseNumber.toLowerCase(),
+      }),
+      req.db.findOne<{ id: string }>("departments", {
+        id: body.departmentId,
+        is_active: true,
+      }),
     ]);
 
     if (existingUser) {
@@ -145,27 +138,31 @@ router.post("/register-doctor", async (req, res, next) => {
     const doctorId = newUuid();
 
     await req.db.transaction(async (tx) => {
-      await tx.execute(
-        `INSERT INTO users (id, auth_user_id, email, password_hash, full_name, role, admin_scope, is_active, created_at, updated_at)
-         VALUES ($1, NULL, $2, $3, $4, 'doctor', NULL, FALSE, $5, $6)`,
-        [userId, email, await hashPassword(body.password), body.fullName.trim(), now, now]
-      );
-      await tx.execute(
-        `INSERT INTO doctors (id, user_id, department_id, full_name, email, specialty, license_number, phone, is_active, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, $9, $10)`,
-        [
-          doctorId,
-          userId,
-          body.departmentId,
-          body.fullName.trim(),
-          email,
-          body.specialty.trim(),
-          licenseNumber,
-          body.phone?.trim() || null,
-          now,
-          now,
-        ]
-      );
+      await tx.insertOne("users", {
+        id: userId,
+        email,
+        password_hash: await hashPassword(body.password),
+        full_name: body.fullName.trim(),
+        role: "doctor",
+        admin_scope: null,
+        is_active: false,
+        created_at: now,
+        updated_at: now,
+      });
+      await tx.insertOne("doctors", {
+        id: doctorId,
+        user_id: userId,
+        department_id: body.departmentId,
+        full_name: body.fullName.trim(),
+        email,
+        specialty: body.specialty.trim(),
+        license_number: licenseNumber,
+        license_number_normalized: licenseNumber.toLowerCase(),
+        phone: body.phone?.trim() || null,
+        is_active: false,
+        created_at: now,
+        updated_at: now,
+      });
       await recordAuditLog(tx, {
         actorUserId: userId,
         actorRole: "doctor",
@@ -190,10 +187,7 @@ router.post("/register-patient", async (req, res, next) => {
     const body = registerPatientSchema.parse(req.body);
     const email = body.email.trim().toLowerCase();
 
-    const existing = await req.db.queryOne<{ id: string }>(
-      `SELECT id FROM users WHERE LOWER(email) = $1`,
-      [email]
-    );
+    const existing = await req.db.findOne<{ id: string }>("users", { email });
     if (existing) {
       throw new AppError(409, "EMAIL_EXISTS", "An account with this email already exists.");
     }
@@ -204,28 +198,29 @@ router.post("/register-patient", async (req, res, next) => {
     const patientCode = `PAT-${Math.floor(100000 + Math.random() * 900000)}`;
 
     await req.db.transaction(async (tx) => {
-      await tx.execute(
-        `INSERT INTO users (id, auth_user_id, email, password_hash, full_name, role, admin_scope, is_active, created_at, updated_at)
-         VALUES ($1, NULL, $2, $3, $4, 'patient', NULL, TRUE, $5, $6)`,
-        [userId, email, await hashPassword(body.password), body.fullName.trim(), now, now]
-      );
-
-      await tx.execute(
-        `INSERT INTO patients (id, user_id, patient_code, full_name, date_of_birth, gender, phone, email, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [
-          patientId,
-          userId,
-          patientCode,
-          body.fullName.trim(),
-          body.dateOfBirth,
-          body.gender?.trim() || null,
-          body.phone.trim(),
-          email,
-          now,
-          now,
-        ]
-      );
+      await tx.insertOne("users", {
+        id: userId,
+        email,
+        password_hash: await hashPassword(body.password),
+        full_name: body.fullName.trim(),
+        role: "patient",
+        admin_scope: null,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      });
+      await tx.insertOne("patients", {
+        id: patientId,
+        user_id: userId,
+        patient_code: patientCode,
+        full_name: body.fullName.trim(),
+        date_of_birth: body.dateOfBirth,
+        gender: body.gender?.trim() || null,
+        phone: body.phone.trim(),
+        email,
+        created_at: now,
+        updated_at: now,
+      });
     });
 
     const token = signAuthToken({ id: userId, email, role: "patient" });

@@ -10,7 +10,6 @@ export type AllergyStatus = "known" | "none_known" | "unknown";
 
 export interface UserRecord {
   id: string;
-  auth_user_id: string | null;
   email: string;
   password_hash: string;
   full_name: string;

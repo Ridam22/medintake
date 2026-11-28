@@ -57,7 +57,25 @@ export function errorHandler(
     return;
   }
 
-  console.error("[MedIntake API Error]", err);
+  if (
+    err &&
+    typeof err === "object" &&
+    "code" in err &&
+    (err as { code?: unknown }).code === 11000
+  ) {
+    res.status(409).json({
+      error: {
+        code: "DUPLICATE_RECORD",
+        message: "A record with the same unique value already exists.",
+      },
+    });
+    return;
+  }
+
+  console.error(
+    "[MedIntake API Error]",
+    err instanceof Error ? err.name : "UnknownError"
+  );
   res.status(500).json({
     error: {
       code: "INTERNAL_SERVER_ERROR",

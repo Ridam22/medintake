@@ -1,23 +1,39 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { assertPostgresSchema } from "../db";
-import { DbClient } from "../db/types";
+import { createMemoryClient } from "../db/memoryAdapter";
 
-describe("PostgreSQL startup schema validation", () => {
-  it("fails with migration guidance when required tables are missing", async () => {
-    const db: DbClient = {
-      mode: "postgres",
-      query: async <T>(): Promise<T[]> => [],
-      queryOne: async <T>(): Promise<T | null> => null,
-      execute: async () => ({ changes: 0 }),
-      transaction: async () => {
-        throw new Error("Transactions are not used by this test.");
-      },
-    };
+describe("MongoDB document database contract", () => {
+  it("supports document filters, ordering, and updates", async () => {
+    const db = createMemoryClient();
+    await db.insertMany("appointments", [
+      { id: "one", patient_id: "patient-one", appointment_date: "2026-01-01", status: "scheduled" },
+      { id: "two", patient_id: "patient-one", appointment_date: "2026-02-01", status: "completed" },
+      { id: "three", patient_id: "patient-two", appointment_date: "2026-03-01", status: "scheduled" },
+    ]);
 
-    await assert.rejects(
-      assertPostgresSchema(db),
-      /PostgreSQL schema is incomplete.*001_render_schema\.sql/
+    const appointments = await db.find(
+      "appointments",
+      { patient_id: "patient-one", status: { $ne: "cancelled" } },
+      { sort: { appointment_date: -1 } }
     );
+    assert.deepEqual(appointments.map((appointment) => appointment.id), ["two", "one"]);
+
+    await db.updateOne("appointments", { id: "one" }, { status: "checked_in" });
+    assert.equal(
+      (await db.findOne("appointments", { id: "one" }))?.status,
+      "checked_in"
+    );
+  });
+
+  it("rolls back a failed transaction", async () => {
+    const db = createMemoryClient();
+    await assert.rejects(
+      db.transaction(async (tx) => {
+        await tx.insertOne("departments", { id: "temporary", name: "Temporary" });
+        throw new Error("abort");
+      }),
+      /abort/
+    );
+    assert.equal(await db.count("departments"), 0);
   });
 });

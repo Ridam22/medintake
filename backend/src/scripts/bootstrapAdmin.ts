@@ -1,29 +1,8 @@
 import { createInterface } from "node:readline/promises";
-import path from "node:path";
-import dotenv from "dotenv";
-import { Pool } from "pg";
 import { z } from "zod";
+import { createMongoClient } from "../db/mongodbAdapter";
 import { hashPassword } from "../utils/crypto";
-
-dotenv.config({ path: path.resolve(process.cwd(), ".env") });
-
-const REQUIRED_TABLES = [
-  "users",
-  "departments",
-  "doctors",
-  "patients",
-  "appointments",
-  "intake_forms",
-  "medical_histories",
-  "medications",
-  "allergies",
-  "triage_rules",
-  "triage_flags",
-  "patient_briefs",
-  "consents",
-  "audit_logs",
-  "questionnaire_configs",
-];
+import { newUuid } from "../utils/crypto";
 
 export async function assertNoAdministrator(
   administratorExists: () => Promise<boolean>
@@ -84,96 +63,73 @@ function promptSecret(prompt: string): Promise<string> {
 }
 
 async function bootstrapAdmin(): Promise<void> {
-  const databaseUrl = process.env.DATABASE_URL?.trim();
-  if (!databaseUrl) {
-    throw new Error("DATABASE_URL must be set to the target PostgreSQL database.");
+  const mongodbUri = process.env.MONGODB_URI?.trim();
+  if (!mongodbUri) {
+    throw new Error("MONGODB_URI must be set to the target MongoDB database.");
   }
 
-  const pool = new Pool({ connectionString: databaseUrl });
+  const { client: db, close } = await createMongoClient(
+    mongodbUri,
+    process.env.MONGODB_DATABASE?.trim() || "medintake"
+  );
   try {
-    const client = await pool.connect();
-    try {
-      const schemaResult = await client.query<{ table_name: string }>(
-        `SELECT table_name
-         FROM information_schema.tables
-         WHERE table_schema = 'public' AND table_name = ANY($1::text[])`,
-        [REQUIRED_TABLES]
-      );
-      const availableTables = new Set(schemaResult.rows.map((row) => row.table_name));
-      const missingTables = REQUIRED_TABLES.filter(
-        (table) => !availableTables.has(table)
-      );
-      if (missingTables.length > 0) {
-        throw new Error(
-          `Database schema is incomplete (missing: ${missingTables.join(", ")}). ` +
-            "Apply backend/migrations/001_render_schema.sql first."
-        );
-      }
-
-      const fullName = z.string().trim().min(2).max(120).parse(
-        await promptLine("Administrator full name: ")
-      );
-      const email = z.email().parse(
-        (await promptLine("Administrator email: ")).trim().toLowerCase()
-      );
-      const password = z.string().min(16).max(100).parse(
-        await promptSecret("Administrator password (hidden, 16+ characters): ")
-      );
-      const confirmation = await promptSecret("Confirm password (hidden): ");
-      if (password !== confirmation) {
-        throw new Error("Passwords do not match.");
-      }
-
-      await client.query("BEGIN");
-      try {
-        await client.query(
-          "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)",
-          ["medintake_initial_admin_bootstrap"]
-        );
-
-        await assertNoAdministrator(async () => {
-          const result = await client.query(
-            "SELECT id FROM users WHERE role = 'admin' LIMIT 1"
-          );
-          return result.rows.length > 0;
-        });
-
-        const existingUser = await client.query(
-          "SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1",
-          [email]
-        );
-        if (existingUser.rows.length > 0) {
-          throw new Error("That email already belongs to a user.");
-        }
-
-        const passwordHash = await hashPassword(password);
-        const result = await client.query<{ id: string }>(
-          `INSERT INTO users (email, password_hash, full_name, role, admin_scope, is_active)
-           VALUES ($1, $2, $3, 'admin', 'super_admin', TRUE)
-           RETURNING id`,
-          [email, passwordHash, fullName]
-        );
-        const administratorId = result.rows[0]?.id;
-        if (!administratorId) {
-          throw new Error("Administrator insert did not return an ID.");
-        }
-
-        await client.query(
-          `INSERT INTO audit_logs (actor_user_id, actor_role, action, entity_type, entity_id, details)
-           VALUES ($1, 'admin', 'INITIAL_ADMIN_BOOTSTRAPPED', 'user', $1, $2::jsonb)`,
-          [administratorId, JSON.stringify({ email })]
-        );
-        await client.query("COMMIT");
-        console.log(`Initial administrator created for ${email}.`);
-      } catch (error) {
-        await client.query("ROLLBACK");
-        throw error;
-      }
-    } finally {
-      client.release();
+    const fullName = z.string().trim().min(2).max(120).parse(
+      await promptLine("Administrator full name: ")
+    );
+    const email = z.email().parse(
+      (await promptLine("Administrator email: ")).trim().toLowerCase()
+    );
+    const password = z.string().min(16).max(100).parse(
+      await promptSecret("Administrator password (hidden, 16+ characters): ")
+    );
+    const confirmation = await promptSecret("Confirm password (hidden): ");
+    if (password !== confirmation) {
+      throw new Error("Passwords do not match.");
     }
+
+    await db.transaction(async (tx) => {
+      if (await tx.findOne("bootstrap_state", { id: "initial_admin_created" })) {
+        throw new Error("Initial administrator bootstrap has already been completed.");
+      }
+      await assertNoAdministrator(async () =>
+        Boolean(await tx.findOne("users", { role: "admin" }))
+      );
+      if (await tx.findOne("users", { email })) {
+        throw new Error("That email already belongs to a user.");
+      }
+
+      const administratorId = newUuid();
+      const now = new Date().toISOString();
+      await tx.insertOne("bootstrap_state", {
+        id: "initial_admin_created",
+        created_at: now,
+      });
+      await tx.insertOne("users", {
+        id: administratorId,
+        email,
+        password_hash: await hashPassword(password),
+        full_name: fullName,
+        role: "admin",
+        admin_scope: "super_admin",
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      });
+      await tx.insertOne("audit_logs", {
+        id: newUuid(),
+        actor_user_id: administratorId,
+        actor_role: "admin",
+        action: "INITIAL_ADMIN_BOOTSTRAPPED",
+        entity_type: "user",
+        entity_id: administratorId,
+        details: { email },
+        created_at: now,
+        updated_at: now,
+      });
+    });
+    console.log(`Initial administrator created for ${email}.`);
   } finally {
-    await pool.end();
+    await close();
   }
 }
 

@@ -17,24 +17,36 @@ export async function generateAndPersistClinicalBrief(
   appointmentId: string,
   actor: { userId?: string | null; role: string }
 ) {
-  const appointment = await db.queryOne<Record<string, unknown>>(
-    `SELECT a.*, p.patient_code, p.full_name as patient_name, p.date_of_birth, p.gender, p.phone, p.email,
-            d.full_name as doctor_name, dep.name as department_name
-     FROM appointments a
-     JOIN patients p ON p.id = a.patient_id
-     JOIN doctors d ON d.id = a.doctor_id
-     JOIN departments dep ON dep.id = a.department_id
-     WHERE a.id = $1`,
-    [appointmentId]
-  );
-  if (!appointment) {
+  const appointmentRow = await db.findOne<Record<string, unknown>>("appointments", {
+    id: appointmentId,
+  });
+  if (!appointmentRow) {
     throw new AppError(404, "APPOINTMENT_NOT_FOUND", "Appointment record not found.");
   }
+  const [patient, doctor, department] = await Promise.all([
+    db.findOne<Record<string, unknown>>("patients", { id: appointmentRow.patient_id }),
+    db.findOne<Record<string, unknown>>("doctors", { id: appointmentRow.doctor_id }),
+    db.findOne<Record<string, unknown>>("departments", { id: appointmentRow.department_id }),
+  ]);
+  if (!patient || !doctor || !department) {
+    throw new AppError(404, "APPOINTMENT_NOT_FOUND", "Appointment record not found.");
+  }
+  const appointment: Record<string, unknown> = {
+    ...appointmentRow,
+    patient_code: patient.patient_code,
+    patient_name: patient.full_name,
+    date_of_birth: patient.date_of_birth,
+    gender: patient.gender,
+    phone: patient.phone,
+    email: patient.email,
+    doctor_name: doctor.full_name,
+    department_name: department.name,
+  };
 
-  const intake = await db.queryOne<Record<string, unknown>>(
-    `SELECT * FROM intake_forms WHERE appointment_id = $1 AND submission_status = 'submitted'`,
-    [appointmentId]
-  );
+  const intake = await db.findOne<Record<string, unknown>>("intake_forms", {
+    appointment_id: appointmentId,
+    submission_status: "submitted",
+  });
   if (!intake) {
     throw new AppError(
       400,
@@ -44,22 +56,10 @@ export async function generateAndPersistClinicalBrief(
   }
 
   const [historyRow, medicationRows, allergyRows, flags] = await Promise.all([
-    db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM medical_histories WHERE intake_form_id = $1`,
-      [intake.id]
-    ),
-    db.query<Record<string, unknown>>(
-      `SELECT * FROM medications WHERE intake_form_id = $1`,
-      [intake.id]
-    ),
-    db.query<Record<string, unknown>>(
-      `SELECT * FROM allergies WHERE intake_form_id = $1`,
-      [intake.id]
-    ),
-    db.query<Record<string, unknown>>(
-      `SELECT severity_status, reason FROM triage_flags WHERE appointment_id = $1`,
-      [appointmentId]
-    ),
+    db.findOne<Record<string, unknown>>("medical_histories", { intake_form_id: intake.id }),
+    db.find<Record<string, unknown>>("medications", { intake_form_id: intake.id }),
+    db.find<Record<string, unknown>>("allergies", { intake_form_id: intake.id }),
+    db.find<Record<string, unknown>>("triage_flags", { appointment_id: appointmentId }),
   ]);
 
   const medicalHistory: MedicalHistoryInput = historyRow
@@ -138,30 +138,31 @@ export async function generateAndPersistClinicalBrief(
   const briefId = newUuid();
   const now = new Date().toISOString();
   const brief = await db.transaction(async (tx) => {
-    const latestVersionRow = await tx.queryOne<{ max_ver: number | null }>(
-      `SELECT MAX(version) as max_ver FROM patient_briefs WHERE appointment_id = $1`,
-      [appointmentId]
+    const [latest] = await tx.find<{ id: string; version: number }>(
+      "patient_briefs",
+      { appointment_id: appointmentId },
+      { sort: { version: -1 }, limit: 1 }
     );
-    const version = Number(latestVersionRow?.max_ver ?? 0) + 1;
+    const version = Number(latest?.version ?? 0) + 1;
 
-    await tx.execute(
-      `INSERT INTO patient_briefs (id, appointment_id, intake_form_id, doctor_id, version, status, provider_name, model_name, is_demo_fallback, structured_content, clinician_notes, generated_at, approved_at, approved_by, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, 'ai_draft', $6, $7, $8, $9, NULL, $10, NULL, NULL, $11, $12)`,
-      [
-        briefId,
-        appointmentId,
-        intake.id,
-        appointment.doctor_id,
-        version,
-        generated.providerName,
-        generated.modelName,
-        generated.isDemoFallback ? 1 : 0,
-        JSON.stringify(generated.structuredContent),
-        generated.structuredContent.generatedAt,
-        now,
-        now,
-      ]
-    );
+    await tx.insertOne("patient_briefs", {
+      id: briefId,
+      appointment_id: appointmentId,
+      intake_form_id: intake.id,
+      doctor_id: appointment.doctor_id,
+      version,
+      status: "ai_draft",
+      provider_name: generated.providerName,
+      model_name: generated.modelName,
+      is_demo_fallback: generated.isDemoFallback,
+      structured_content: generated.structuredContent,
+      clinician_notes: null,
+      generated_at: generated.structuredContent.generatedAt,
+      approved_at: null,
+      approved_by: null,
+      created_at: now,
+      updated_at: now,
+    });
 
     await recordAuditLog(tx, {
       actorUserId: actor.userId,

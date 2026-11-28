@@ -12,17 +12,16 @@
     "start": "node dist/index.js",
     "bootstrap:admin": "npm run build && node dist/scripts/bootstrapAdmin.js",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/__tests__/*.test.ts"
+    "test": "DOTENV_CONFIG_PATH=/dev/null tsx --test src/__tests__/*.test.ts"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.49.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "express-rate-limit": "^8.7.5",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
-    "pg": "^8.13.3",
+    "mongodb": "^7.9.1",
     "rate-limit-redis": "^6.0.2",
     "redis": "^6.4.0",
     "zod": "^4.6.7"
@@ -32,7 +31,6 @@
     "@types/express": "^5.0.0",
     "@types/jsonwebtoken": "^9.0.9",
     "@types/node": "^22.13.4",
-    "@types/pg": "^8.11.11",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3"
   }

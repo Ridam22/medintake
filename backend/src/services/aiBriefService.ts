@@ -234,118 +234,6 @@ function buildDemoFallbackBrief(input: BriefGenerationInput): BriefGenerationRes
   };
 }
 
-export class OpenAICompatibleProvider implements AIProvider {
-  name = "openai-compatible";
-
-  async generateBrief(input: BriefGenerationInput): Promise<BriefGenerationResult> {
-    if (!env.aiApiKey) {
-      throw new AppError(
-        503,
-        "AI_PROVIDER_NOT_CONFIGURED",
-        "AI API key is not configured on the server (set AI_API_KEY in backend/.env). Original intake responses remain preserved."
-      );
-    }
-
-    const systemPrompt = `You are a clinical intake summarization assistant for MedIntake.
-STRICT RULES:
-1. Use concise, professional clinical English.
-2. NEVER invent, infer, or fabricate any patient information.
-3. NEVER infer a diagnosis, prescribe medication, or recommend treatment.
-4. Preserve the exact meaning of patient-reported responses and explicitly distinguish patient-reported data from verified clinical data.
-5. Mark unavailable values as "Not provided".
-6. Identify conflicting answers without guessing which is correct.
-7. Label the brief as an AI Draft and return ONLY valid JSON matching the requested schema.`;
-
-    const userPrompt = JSON.stringify({
-      task: "Generate a structured clinical brief from the following pre-visit patient intake payload.",
-      requiredSchemaKeys: [
-        "label",
-        "generatedAt",
-        "patientInformation",
-        "appointmentInformation",
-        "chiefComplaint",
-        "presentingSymptoms",
-        "symptomOnsetAndDuration",
-        "symptomSeverityAsReported",
-        "relevantMedicalHistory",
-        "currentMedications",
-        "knownAllergiesAndReactions",
-        "previousSurgeries",
-        "missingOrInconsistentInformation",
-        "configuredClinicalWarningFlags",
-        "consultationGoalsAndQuestions",
-        "clinicalDisclaimer",
-      ],
-      intakePayload: input,
-    });
-
-    let lastError: unknown = null;
-    for (let attempt = 0; attempt <= env.aiMaxRetries; attempt++) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), env.aiTimeoutMs);
-
-      try {
-        const response = await fetch(`${env.aiBaseUrl.replace(/\/$/, "")}/chat/completions`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${env.aiApiKey}`,
-          },
-          body: JSON.stringify({
-            model: env.aiModel,
-            temperature: 0.1,
-            response_format: { type: "json_object" },
-            messages: [
-              { role: "system", content: systemPrompt },
-              { role: "user", content: userPrompt },
-            ],
-          }),
-          signal: controller.signal,
-        });
-
-        clearTimeout(timer);
-
-        if (!response.ok) {
-          const text = await response.text();
-          throw new Error(`Upstream AI HTTP ${response.status}: ${text.slice(0, 200)}`);
-        }
-
-        const data = (await response.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        };
-        const rawContent = data.choices?.[0]?.message?.content;
-        if (!rawContent) {
-          throw new Error("Empty response from AI provider.");
-        }
-
-        const parsedJson = JSON.parse(rawContent);
-        const validated = StructuredClinicalBriefSchema.parse({
-          ...parsedJson,
-          label: "AI Draft Brief (Clinician Review Required)",
-          generatedAt: new Date().toISOString(),
-        });
-
-        return {
-          structuredContent: validated,
-          providerName: this.name,
-          modelName: env.aiModel,
-          isDemoFallback: false,
-        };
-      } catch (err) {
-        clearTimeout(timer);
-        lastError = err;
-      }
-    }
-
-    throw new AppError(
-      502,
-      "AI_GENERATION_FAILED",
-      `AI brief generation failed after ${env.aiMaxRetries + 1} attempt(s). Your patient intake data is safely retained and you may retry.`,
-      { reason: lastError instanceof Error ? lastError.message : "Unknown AI error" }
-    );
-  }
-}
-
 export class GeminiProvider implements AIProvider {
   name = "gemini";
 
@@ -462,34 +350,26 @@ STRICT RULES:
 }
 
 export class AIBriefService {
-  private openAiProvider: AIProvider;
-  private geminiProvider: AIProvider;
+  private provider: AIProvider;
 
   constructor(provider?: AIProvider) {
-    this.openAiProvider = provider ?? new OpenAICompatibleProvider();
-    this.geminiProvider = provider ?? new GeminiProvider();
+    this.provider = provider ?? new GeminiProvider();
   }
 
   async generate(input: BriefGenerationInput): Promise<BriefGenerationResult> {
-    const hasLiveKey = Boolean(env.aiApiKey || env.geminiApiKey);
-    if (!hasLiveKey) {
+    if (!env.geminiApiKey) {
       if (env.aiMode === "demo_fallback") {
         return buildDemoFallbackBrief(input);
       }
       throw new AppError(
         503,
         "AI_PROVIDER_NOT_CONFIGURED",
-        "Live AI mode is active but neither AI_API_KEY nor GEMINI_API_KEY is configured. Original intake responses are preserved."
+        "Live AI mode is active but GEMINI_API_KEY is not configured. Original intake responses are preserved."
       );
     }
 
-    const provider =
-      env.aiProvider === "gemini" || (env.geminiApiKey && !env.aiApiKey)
-        ? this.geminiProvider
-        : this.openAiProvider;
-
     try {
-      return await provider.generateBrief(input);
+      return await this.provider.generateBrief(input);
     } catch (err) {
       if (env.aiMode !== "demo_fallback") {
         throw err;

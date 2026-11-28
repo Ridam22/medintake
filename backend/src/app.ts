@@ -19,7 +19,7 @@ export function createApp(db: DbClient) {
   app.use(helmet());
   app.use(
     cors({
-      origin: env.frontendUrl,
+      origin: env.frontendUrls,
       credentials: true,
     })
   );
@@ -36,8 +36,8 @@ export function createApp(db: DbClient) {
       status: "ok",
       service: "medintake-api",
       dbMode: db.mode,
-      aiConfigured: Boolean(env.aiApiKey || env.geminiApiKey),
-      aiProvider: env.aiProvider,
+      aiConfigured: Boolean(env.geminiApiKey),
+      aiProvider: "gemini",
       aiMode: env.aiMode,
       timestamp: new Date().toISOString(),
     });

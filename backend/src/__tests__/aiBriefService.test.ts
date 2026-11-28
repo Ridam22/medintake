@@ -6,13 +6,9 @@ import { AIBriefService, BriefGenerationInput } from "../services/aiBriefService
 test("uses a clearly labeled structured fallback when live generation fails in demo fallback mode", async () => {
   const previous = {
     aiMode: env.aiMode,
-    aiProvider: env.aiProvider,
-    aiApiKey: env.aiApiKey,
     geminiApiKey: env.geminiApiKey,
   };
   env.aiMode = "demo_fallback";
-  env.aiProvider = "gemini";
-  env.aiApiKey = "";
   env.geminiApiKey = "test-key";
 
   const service = new AIBriefService({
@@ -72,8 +68,6 @@ test("uses a clearly labeled structured fallback when live generation fails in d
     assert.match(result.structuredContent.clinicalDisclaimer, /live AI was unavailable/);
   } finally {
     env.aiMode = previous.aiMode;
-    env.aiProvider = previous.aiProvider;
-    env.aiApiKey = previous.aiApiKey;
     env.geminiApiKey = previous.geminiApiKey;
   }
 });

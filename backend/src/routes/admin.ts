@@ -10,57 +10,54 @@ router.use(authenticate, requireRole("admin"));
 
 router.get("/overview", async (req, res, next) => {
   try {
-    const [patientsCount, doctorsCount, apptsCount, pendingCount, approvedBriefsCount] =
+    const [totalPatients, totalDoctors, totalAppointments, pendingSubmissions, approvedBriefs] =
       await Promise.all([
-        req.db.queryOne<{ c: number | string }>(`SELECT COUNT(*) as c FROM patients`),
-        req.db.queryOne<{ c: number | string }>(`SELECT COUNT(*) as c FROM doctors WHERE is_active = TRUE`),
-        req.db.queryOne<{ c: number | string }>(`SELECT COUNT(*) as c FROM appointments`),
-        req.db.queryOne<{ c: number | string }>(
-          `SELECT COUNT(*) as c FROM appointments WHERE intake_status != 'submitted'`
-        ),
-        req.db.queryOne<{ c: number | string }>(
-          `SELECT COUNT(*) as c FROM patient_briefs WHERE status = 'approved'`
-        ),
+        req.db.count("patients"),
+        req.db.count("doctors", { is_active: true }),
+        req.db.count("appointments"),
+        req.db.count("appointments", { intake_status: { $ne: "submitted" } }),
+        req.db.count("patient_briefs", { status: "approved" }),
       ]);
 
-    const recentLogs = await req.db.query<Record<string, unknown>>(
-      `SELECT l.*, u.full_name as actor_name, u.email as actor_email
-       FROM audit_logs l
-       LEFT JOIN users u ON u.id = l.actor_user_id
-       ORDER BY l.created_at DESC
-       LIMIT 15`
-    );
-
-    const departmentCounts = await req.db.query<Record<string, unknown>>(
-      `SELECT dep.name, COUNT(a.id) as appointment_count
-       FROM departments dep
-       LEFT JOIN appointments a ON a.department_id = dep.id
-       GROUP BY dep.id, dep.name
-       ORDER BY dep.name ASC`
-    );
+    const [recentLogs, users, departments, appointments] = await Promise.all([
+      req.db.find<Record<string, unknown>>("audit_logs", {}, { sort: { created_at: -1 }, limit: 15 }),
+      req.db.find<Record<string, unknown>>("users"),
+      req.db.find<Record<string, unknown>>("departments", {}, { sort: { name: 1 } }),
+      req.db.find<Record<string, unknown>>("appointments"),
+    ]);
+    const userById = new Map(users.map((user) => [String(user.id), user]));
+    const departmentCounts = departments.map((department) => ({
+      name: department.name,
+      appointment_count: appointments.filter(
+        (appointment) => appointment.department_id === department.id
+      ).length,
+    }));
 
     res.json({
       stats: {
-        totalPatients: Number(patientsCount?.c ?? 0),
-        totalDoctors: Number(doctorsCount?.c ?? 0),
-        totalAppointments: Number(apptsCount?.c ?? 0),
-        pendingSubmissions: Number(pendingCount?.c ?? 0),
-        approvedBriefs: Number(approvedBriefsCount?.c ?? 0),
+        totalPatients,
+        totalDoctors,
+        totalAppointments,
+        pendingSubmissions,
+        approvedBriefs,
       },
       departmentCounts: departmentCounts.map((d) => ({
         name: String(d.name),
         appointments: Number(d.appointment_count ?? 0),
       })),
-      recentActivity: recentLogs.map((l) => ({
+      recentActivity: recentLogs.map((l) => {
+        const actor = userById.get(String(l.actor_user_id));
+        return {
         id: l.id,
-        actorName: l.actor_name || "System / Patient",
+        actorName: actor?.full_name || "System / Patient",
         actorRole: l.actor_role,
         action: l.action,
         entityType: l.entity_type,
         entityId: l.entity_id,
         details: safeJsonParse(l.details, {}),
         createdAt: l.created_at,
-      })),
+        };
+      }),
     });
   } catch (err) {
     next(err);
@@ -70,12 +67,15 @@ router.get("/overview", async (req, res, next) => {
 // Doctors Management
 router.get("/doctors", async (req, res, next) => {
   try {
-    const rows = await req.db.query<Record<string, unknown>>(
-      `SELECT d.*, dep.name as department_name
-       FROM doctors d
-       JOIN departments dep ON dep.id = d.department_id
-       ORDER BY d.created_at DESC`
-    );
+    const [doctors, departments] = await Promise.all([
+      req.db.find<Record<string, unknown>>("doctors", {}, { sort: { created_at: -1 } }),
+      req.db.find<Record<string, unknown>>("departments"),
+    ]);
+    const departmentById = new Map(departments.map((department) => [department.id, department]));
+    const rows: Array<Record<string, unknown>> = doctors.flatMap((doctor) => {
+      const department = departmentById.get(doctor.department_id);
+      return department ? [{ ...doctor, department_name: department.name }] : [];
+    });
     res.json({
       doctors: rows.map((r) => ({
         id: r.id,
@@ -111,9 +111,12 @@ router.post("/doctors", async (req, res, next) => {
     const body = createDoctorSchema.parse(req.body);
     const email = body.email.trim().toLowerCase();
 
-    const existing = await req.db.queryOne(`SELECT id FROM users WHERE LOWER(email) = $1`, [email]);
+    const existing = await req.db.findOne("users", { email });
     if (existing) {
       throw new AppError(409, "EMAIL_EXISTS", "A user with this email already exists.");
+    }
+    if (!(await req.db.findOne("departments", { id: body.departmentId }))) {
+      throw new AppError(400, "INVALID_DEPARTMENT", "Please select a valid department.");
     }
 
     const now = new Date().toISOString();
@@ -121,27 +124,31 @@ router.post("/doctors", async (req, res, next) => {
     const doctorId = newUuid();
 
     await req.db.transaction(async (tx) => {
-      await tx.execute(
-        `INSERT INTO users (id, auth_user_id, email, password_hash, full_name, role, admin_scope, is_active, created_at, updated_at)
-         VALUES ($1, NULL, $2, $3, $4, 'doctor', NULL, TRUE, $5, $6)`,
-        [userId, email, await hashPassword(body.password), body.fullName.trim(), now, now]
-      );
-      await tx.execute(
-        `INSERT INTO doctors (id, user_id, department_id, full_name, email, specialty, license_number, phone, is_active, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $10)`,
-        [
-          doctorId,
-          userId,
-          body.departmentId,
-          body.fullName.trim(),
-          email,
-          body.specialty.trim(),
-          body.licenseNumber.trim(),
-          body.phone?.trim() || null,
-          now,
-          now,
-        ]
-      );
+      await tx.insertOne("users", {
+        id: userId,
+        email,
+        password_hash: await hashPassword(body.password),
+        full_name: body.fullName.trim(),
+        role: "doctor",
+        admin_scope: null,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      });
+      await tx.insertOne("doctors", {
+        id: doctorId,
+        user_id: userId,
+        department_id: body.departmentId,
+        full_name: body.fullName.trim(),
+        email,
+        specialty: body.specialty.trim(),
+        license_number: body.licenseNumber.trim(),
+        license_number_normalized: body.licenseNumber.trim().toLowerCase(),
+        phone: body.phone?.trim() || null,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      });
 
       await recordAuditLog(tx, {
         actorUserId: req.user?.id,
@@ -171,37 +178,41 @@ const updateDoctorSchema = z.object({
 router.patch("/doctors/:id", async (req, res, next) => {
   try {
     const body = updateDoctorSchema.parse(req.body);
-    const existing = await req.db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM doctors WHERE id = $1`,
-      [req.params.id]
-    );
+    const existing = await req.db.findOne<Record<string, unknown>>("doctors", {
+      id: req.params.id,
+    });
     if (!existing) {
       throw new AppError(404, "DOCTOR_NOT_FOUND", "Doctor not found.");
+    }
+    if (
+      body.departmentId &&
+      !(await req.db.findOne("departments", { id: body.departmentId }))
+    ) {
+      throw new AppError(400, "INVALID_DEPARTMENT", "Please select a valid department.");
     }
 
     const now = new Date().toISOString();
     const isActive = body.isActive !== undefined ? body.isActive : Boolean(existing.is_active);
 
     await req.db.transaction(async (tx) => {
-      await tx.execute(
-        `UPDATE doctors
-         SET full_name = $1, department_id = $2, specialty = $3, license_number = $4, phone = $5, is_active = $6, updated_at = $7
-         WHERE id = $8`,
-        [
-          body.fullName?.trim() ?? existing.full_name,
-          body.departmentId ?? existing.department_id,
-          body.specialty?.trim() ?? existing.specialty,
-          body.licenseNumber?.trim() ?? existing.license_number,
-          body.phone !== undefined ? body.phone.trim() : existing.phone,
-          isActive,
-          now,
-          existing.id,
-        ]
-      );
-      await tx.execute(
-        `UPDATE users SET full_name = $1, is_active = $2, updated_at = $3 WHERE id = $4`,
-        [body.fullName?.trim() ?? existing.full_name, isActive, now, existing.user_id]
-      );
+      const doctorUpdates = {
+        full_name: body.fullName?.trim() ?? existing.full_name,
+        department_id: body.departmentId ?? existing.department_id,
+        specialty: body.specialty?.trim() ?? existing.specialty,
+        license_number: body.licenseNumber?.trim() ?? existing.license_number,
+        license_number_normalized: (
+          body.licenseNumber?.trim() ?? String(existing.license_number)
+        ).toLowerCase(),
+        phone: body.phone !== undefined ? body.phone.trim() : existing.phone,
+        is_active: isActive,
+        updated_at: now,
+      };
+      await tx.updateOne("doctors", { id: existing.id }, doctorUpdates);
+      await tx.updateOne("users", { id: existing.user_id }, {
+        full_name: doctorUpdates.full_name,
+        is_active: isActive,
+        updated_at: now,
+      });
       await recordAuditLog(tx, {
         actorUserId: req.user?.id,
         actorRole: "admin",
@@ -221,11 +232,16 @@ router.patch("/doctors/:id", async (req, res, next) => {
 // Patients list
 router.get("/patients", async (req, res, next) => {
   try {
-    const rows = await req.db.query<Record<string, unknown>>(
-      `SELECT p.*, (SELECT COUNT(*) FROM appointments a WHERE a.patient_id = p.id) as appointment_count
-       FROM patients p
-       ORDER BY p.created_at DESC`
-    );
+    const [patients, appointments] = await Promise.all([
+      req.db.find<Record<string, unknown>>("patients", {}, { sort: { created_at: -1 } }),
+      req.db.find<Record<string, unknown>>("appointments"),
+    ]);
+    const rows: Array<Record<string, unknown>> = patients.map((patient) => ({
+      ...patient,
+      appointment_count: appointments.filter(
+        (appointment) => appointment.patient_id === patient.id
+      ).length,
+    }));
     res.json({
       patients: rows.map((p) => ({
         id: p.id,
@@ -247,14 +263,27 @@ router.get("/patients", async (req, res, next) => {
 // Appointments management
 router.get("/appointments", async (req, res, next) => {
   try {
-    const rows = await req.db.query<Record<string, unknown>>(
-      `SELECT a.*, p.full_name as patient_name, p.patient_code, d.full_name as doctor_name, dep.name as department_name
-       FROM appointments a
-       JOIN patients p ON p.id = a.patient_id
-       JOIN doctors d ON d.id = a.doctor_id
-       JOIN departments dep ON dep.id = a.department_id
-       ORDER BY a.appointment_date DESC`
-    );
+    const [appointments, patients, doctors, departments] = await Promise.all([
+      req.db.find<Record<string, unknown>>("appointments", {}, { sort: { appointment_date: -1 } }),
+      req.db.find<Record<string, unknown>>("patients"),
+      req.db.find<Record<string, unknown>>("doctors"),
+      req.db.find<Record<string, unknown>>("departments"),
+    ]);
+    const patientById = new Map(patients.map((patient) => [patient.id, patient]));
+    const doctorById = new Map(doctors.map((doctor) => [doctor.id, doctor]));
+    const departmentById = new Map(departments.map((department) => [department.id, department]));
+    const rows: Array<Record<string, unknown>> = appointments.flatMap((appointment) => {
+      const patient = patientById.get(appointment.patient_id);
+      const doctor = doctorById.get(appointment.doctor_id);
+      const department = departmentById.get(appointment.department_id);
+      return patient && doctor && department ? [{
+        ...appointment,
+        patient_name: patient.full_name,
+        patient_code: patient.patient_code,
+        doctor_name: doctor.full_name,
+        department_name: department.name,
+      }] : [];
+    });
     res.json({
       appointments: rows.map((a) => ({
         id: a.id,
@@ -287,14 +316,35 @@ const createAppointmentSchema = z.object({
 router.post("/appointments", async (req, res, next) => {
   try {
     const body = createAppointmentSchema.parse(req.body);
+    const [patient, doctor, department] = await Promise.all([
+      req.db.findOne("patients", { id: body.patientId }),
+      req.db.findOne("doctors", { id: body.doctorId }),
+      req.db.findOne("departments", { id: body.departmentId }),
+    ]);
+    if (!patient || !doctor || !department) {
+      throw new AppError(
+        400,
+        "INVALID_APPOINTMENT_REFERENCE",
+        "Select an existing patient, doctor, and department."
+      );
+    }
     const id = newUuid();
     const now = new Date().toISOString();
 
-    await req.db.execute(
-      `INSERT INTO appointments (id, patient_id, doctor_id, department_id, appointment_date, status, intake_status, review_status, reviewed_by_doctor, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, 'scheduled', 'pending', 'routine_review', FALSE, $6, $7)`,
-      [id, body.patientId, body.doctorId, body.departmentId, body.appointmentDate, now, now]
-    );
+    await req.db.insertOne("appointments", {
+      id,
+      patient_id: body.patientId,
+      doctor_id: body.doctorId,
+      department_id: body.departmentId,
+      appointment_date: body.appointmentDate,
+      status: "scheduled",
+      intake_status: "pending",
+      review_status: "routine_review",
+      reviewed_by_doctor: false,
+      reviewed_at: null,
+      created_at: now,
+      updated_at: now,
+    });
 
     await recordAuditLog(req.db, {
       actorUserId: req.user?.id,
@@ -321,26 +371,33 @@ const updateAppointmentSchema = z.object({
 router.patch("/appointments/:id", async (req, res, next) => {
   try {
     const body = updateAppointmentSchema.parse(req.body);
-    const existing = await req.db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM appointments WHERE id = $1`,
-      [req.params.id]
-    );
+    const existing = await req.db.findOne<Record<string, unknown>>("appointments", {
+      id: req.params.id,
+    });
     if (!existing) {
       throw new AppError(404, "APPOINTMENT_NOT_FOUND", "Appointment not found.");
     }
+    const [patient, doctor, department] = await Promise.all([
+      req.db.findOne("patients", { id: existing.patient_id }),
+      req.db.findOne("doctors", { id: body.doctorId ?? existing.doctor_id }),
+      req.db.findOne("departments", { id: body.departmentId ?? existing.department_id }),
+    ]);
+    if (!patient || !doctor || !department) {
+      throw new AppError(
+        400,
+        "INVALID_APPOINTMENT_REFERENCE",
+        "Select an existing patient, doctor, and department."
+      );
+    }
     const now = new Date().toISOString();
 
-    await req.db.execute(
-      `UPDATE appointments SET doctor_id = $1, department_id = $2, appointment_date = $3, status = $4, updated_at = $5 WHERE id = $6`,
-      [
-        body.doctorId ?? existing.doctor_id,
-        body.departmentId ?? existing.department_id,
-        body.appointmentDate ?? existing.appointment_date,
-        body.status ?? existing.status,
-        now,
-        existing.id,
-      ]
-    );
+    await req.db.updateOne("appointments", { id: existing.id }, {
+      doctor_id: body.doctorId ?? existing.doctor_id,
+      department_id: body.departmentId ?? existing.department_id,
+      appointment_date: body.appointmentDate ?? existing.appointment_date,
+      status: body.status ?? existing.status,
+      updated_at: now,
+    });
 
     await recordAuditLog(req.db, {
       actorUserId: req.user?.id,
@@ -360,7 +417,7 @@ router.patch("/appointments/:id", async (req, res, next) => {
 // Departments management
 router.get("/departments", async (req, res, next) => {
   try {
-    const rows = await req.db.query(`SELECT * FROM departments ORDER BY name ASC`);
+    const rows = await req.db.find("departments", {}, { sort: { name: 1 } });
     res.json({
       departments: rows.map((d) => ({
         id: d.id,
@@ -387,11 +444,15 @@ router.post("/departments", async (req, res, next) => {
     const body = departmentSchema.parse(req.body);
     const id = newUuid();
     const now = new Date().toISOString();
-    await req.db.execute(
-      `INSERT INTO departments (id, name, code, description, is_active, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, TRUE, $5, $6)`,
-      [id, body.name.trim(), body.code.trim().toUpperCase(), body.description?.trim() || null, now, now]
-    );
+    await req.db.insertOne("departments", {
+      id,
+      name: body.name.trim(),
+      code: body.code.trim().toUpperCase(),
+      description: body.description?.trim() || null,
+      is_active: true,
+      created_at: now,
+      updated_at: now,
+    });
     await recordAuditLog(req.db, {
       actorUserId: req.user?.id,
       actorRole: "admin",
@@ -409,24 +470,19 @@ router.post("/departments", async (req, res, next) => {
 router.patch("/departments/:id", async (req, res, next) => {
   try {
     const body = departmentSchema.partial().parse(req.body);
-    const existing = await req.db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM departments WHERE id = $1`,
-      [req.params.id]
-    );
+    const existing = await req.db.findOne<Record<string, unknown>>("departments", {
+      id: req.params.id,
+    });
     if (!existing) throw new AppError(404, "DEPARTMENT_NOT_FOUND", "Department not found.");
     const now = new Date().toISOString();
     const isActive = body.isActive !== undefined ? body.isActive : Boolean(existing.is_active);
-    await req.db.execute(
-      `UPDATE departments SET name = $1, code = $2, description = $3, is_active = $4, updated_at = $5 WHERE id = $6`,
-      [
-        body.name?.trim() ?? existing.name,
-        body.code?.trim().toUpperCase() ?? existing.code,
-        body.description !== undefined ? body.description.trim() : existing.description,
-        isActive ? 1 : 0,
-        now,
-        existing.id,
-      ]
-    );
+    await req.db.updateOne("departments", { id: existing.id }, {
+      name: body.name?.trim() ?? existing.name,
+      code: body.code?.trim().toUpperCase() ?? existing.code,
+      description: body.description !== undefined ? body.description.trim() : existing.description,
+      is_active: isActive,
+      updated_at: now,
+    });
     await recordAuditLog(req.db, {
       actorUserId: req.user?.id,
       actorRole: "admin",
@@ -444,8 +500,10 @@ router.patch("/departments/:id", async (req, res, next) => {
 // Questionnaire Configuration
 router.get("/questionnaires", async (req, res, next) => {
   try {
-    const rows = await req.db.query<Record<string, unknown>>(
-      `SELECT * FROM questionnaire_configs ORDER BY updated_at DESC`
+    const rows = await req.db.find<Record<string, unknown>>(
+      "questionnaire_configs",
+      {},
+      { sort: { updated_at: -1 } }
     );
     res.json({
       questionnaires: rows.map((q) => ({
@@ -481,18 +539,19 @@ const questionnaireUpdateSchema = z.object({
 router.put("/questionnaires/:id", async (req, res, next) => {
   try {
     const body = questionnaireUpdateSchema.parse(req.body);
-    const existing = await req.db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM questionnaire_configs WHERE id = $1`,
-      [req.params.id]
-    );
+    const existing = await req.db.findOne<Record<string, unknown>>("questionnaire_configs", {
+      id: req.params.id,
+    });
     if (!existing) throw new AppError(404, "QUESTIONNAIRE_NOT_FOUND", "Questionnaire configuration not found.");
     const now = new Date().toISOString();
     const nextVersion = Number(existing.version) + 1;
 
-    await req.db.execute(
-      `UPDATE questionnaire_configs SET title = $1, steps_config = $2, version = $3, updated_at = $4 WHERE id = $5`,
-      [body.title.trim(), JSON.stringify(body.stepsConfig), nextVersion, now, existing.id]
-    );
+    await req.db.updateOne("questionnaire_configs", { id: existing.id }, {
+      title: body.title.trim(),
+      steps_config: body.stepsConfig,
+      version: nextVersion,
+      updated_at: now,
+    });
     await recordAuditLog(req.db, {
       actorUserId: req.user?.id,
       actorRole: "admin",
@@ -510,8 +569,10 @@ router.put("/questionnaires/:id", async (req, res, next) => {
 // Triage Rules Management (Clinician-approved rules)
 router.get("/triage-rules", async (req, res, next) => {
   try {
-    const rows = await req.db.query<Record<string, unknown>>(
-      `SELECT * FROM triage_rules ORDER BY created_at DESC`
+    const rows = await req.db.find<Record<string, unknown>>(
+      "triage_rules",
+      {},
+      { sort: { created_at: -1 } }
     );
     res.json({
       rules: rows.map((r) => ({
@@ -549,28 +610,30 @@ const triageRuleSchema = z.object({
 router.post("/triage-rules", async (req, res, next) => {
   try {
     const body = triageRuleSchema.parse(req.body);
+    if (
+      body.departmentId &&
+      !(await req.db.findOne("departments", { id: body.departmentId }))
+    ) {
+      throw new AppError(400, "INVALID_DEPARTMENT", "Please select a valid department.");
+    }
     const id = newUuid();
     const now = new Date().toISOString();
 
-    await req.db.execute(
-      `INSERT INTO triage_rules (id, name, description, department_id, match_field, match_operator, match_value, severity_status, flag_reason_template, approved_by, is_active, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-      [
-        id,
-        body.name.trim(),
-        body.description.trim(),
-        body.departmentId ?? null,
-        body.matchField,
-        body.matchOperator,
-        JSON.stringify(body.matchValue),
-        body.severityStatus,
-        body.flagReasonTemplate.trim(),
-        body.approvedBy.trim(),
-        body.isActive ? 1 : 0,
-        now,
-        now,
-      ]
-    );
+    await req.db.insertOne("triage_rules", {
+      id,
+      name: body.name.trim(),
+      description: body.description.trim(),
+      department_id: body.departmentId ?? null,
+      match_field: body.matchField,
+      match_operator: body.matchOperator,
+      match_value: body.matchValue,
+      severity_status: body.severityStatus,
+      flag_reason_template: body.flagReasonTemplate.trim(),
+      approved_by: body.approvedBy.trim(),
+      is_active: body.isActive,
+      created_at: now,
+      updated_at: now,
+    });
 
     await recordAuditLog(req.db, {
       actorUserId: req.user?.id,
@@ -590,29 +653,28 @@ router.post("/triage-rules", async (req, res, next) => {
 router.patch("/triage-rules/:id", async (req, res, next) => {
   try {
     const body = triageRuleSchema.partial().parse(req.body);
-    const existing = await req.db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM triage_rules WHERE id = $1`,
-      [req.params.id]
-    );
+    const existing = await req.db.findOne<Record<string, unknown>>("triage_rules", {
+      id: req.params.id,
+    });
     if (!existing) throw new AppError(404, "RULE_NOT_FOUND", "Triage rule not found.");
+    if (
+      body.departmentId &&
+      !(await req.db.findOne("departments", { id: body.departmentId }))
+    ) {
+      throw new AppError(400, "INVALID_DEPARTMENT", "Please select a valid department.");
+    }
     const now = new Date().toISOString();
     const isActive = body.isActive !== undefined ? body.isActive : Boolean(existing.is_active);
 
-    await req.db.execute(
-      `UPDATE triage_rules
-       SET name = $1, description = $2, severity_status = $3, flag_reason_template = $4, approved_by = $5, is_active = $6, updated_at = $7
-       WHERE id = $8`,
-      [
-        body.name?.trim() ?? existing.name,
-        body.description?.trim() ?? existing.description,
-        body.severityStatus ?? existing.severity_status,
-        body.flagReasonTemplate?.trim() ?? existing.flag_reason_template,
-        body.approvedBy?.trim() ?? existing.approved_by,
-        isActive ? 1 : 0,
-        now,
-        existing.id,
-      ]
-    );
+    await req.db.updateOne("triage_rules", { id: existing.id }, {
+      name: body.name?.trim() ?? existing.name,
+      description: body.description?.trim() ?? existing.description,
+      severity_status: body.severityStatus ?? existing.severity_status,
+      flag_reason_template: body.flagReasonTemplate?.trim() ?? existing.flag_reason_template,
+      approved_by: body.approvedBy?.trim() ?? existing.approved_by,
+      is_active: isActive,
+      updated_at: now,
+    });
 
     await recordAuditLog(req.db, {
       actorUserId: req.user?.id,
@@ -632,8 +694,10 @@ router.patch("/triage-rules/:id", async (req, res, next) => {
 // User roles & Audit logs
 router.get("/users", async (req, res, next) => {
   try {
-    const rows = await req.db.query<Record<string, unknown>>(
-      `SELECT id, email, full_name, role, admin_scope, is_active, created_at FROM users ORDER BY created_at DESC`
+    const rows = await req.db.find<Record<string, unknown>>(
+      "users",
+      {},
+      { sort: { created_at: -1 } }
     );
     res.json({
       users: rows.map((u) => ({
@@ -660,10 +724,9 @@ const roleUpdateSchema = z.object({
 router.patch("/users/:id/role", async (req, res, next) => {
   try {
     const body = roleUpdateSchema.parse(req.body);
-    const existing = await req.db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM users WHERE id = $1`,
-      [req.params.id]
-    );
+    const existing = await req.db.findOne<Record<string, unknown>>("users", {
+      id: req.params.id,
+    });
     if (!existing) throw new AppError(404, "USER_NOT_FOUND", "User not found.");
     const now = new Date().toISOString();
     const nextRole = body.role ?? existing.role;
@@ -671,10 +734,12 @@ router.patch("/users/:id/role", async (req, res, next) => {
     const nextScope =
       nextRole === "admin" ? (body.adminScope ?? existing.admin_scope ?? "operations_admin") : null;
 
-    await req.db.execute(
-      `UPDATE users SET role = $1, admin_scope = $2, is_active = $3, updated_at = $4 WHERE id = $5`,
-      [nextRole, nextScope, nextActive ? 1 : 0, now, existing.id]
-    );
+    await req.db.updateOne("users", { id: existing.id }, {
+      role: nextRole,
+      admin_scope: nextScope,
+      is_active: nextActive,
+      updated_at: now,
+    });
 
     await recordAuditLog(req.db, {
       actorUserId: req.user?.id,
@@ -694,14 +759,20 @@ router.patch("/users/:id/role", async (req, res, next) => {
 router.get("/audit-logs", async (req, res, next) => {
   try {
     const limit = Math.min(200, Math.max(10, Number(req.query.limit || 50)));
-    const rows = await req.db.query<Record<string, unknown>>(
-      `SELECT l.*, u.full_name as actor_name, u.email as actor_email
-       FROM audit_logs l
-       LEFT JOIN users u ON u.id = l.actor_user_id
-       ORDER BY l.created_at DESC
-       LIMIT $1`,
-      [limit]
-    );
+    const [logs, users] = await Promise.all([
+      req.db.find<Record<string, unknown>>(
+        "audit_logs",
+        {},
+        { sort: { created_at: -1 }, limit }
+      ),
+      req.db.find<Record<string, unknown>>("users"),
+    ]);
+    const userById = new Map(users.map((user) => [String(user.id), user]));
+    const rows: Array<Record<string, unknown>> = logs.map((log) => ({
+      ...log,
+      actor_name: userById.get(String(log.actor_user_id))?.full_name,
+      actor_email: userById.get(String(log.actor_user_id))?.email,
+    }));
     res.json({
       logs: rows.map((l) => ({
         id: l.id,

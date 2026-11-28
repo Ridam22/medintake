@@ -155,10 +155,10 @@ export async function evaluateAndPersistTriage(
   let overallStatus: ReviewStatus = "routine_review";
 
   // Load clinician-approved active rules for this department or global (department_id IS NULL)
-  const rawRules = await db.query<Record<string, unknown>>(
-    `SELECT * FROM triage_rules WHERE is_active = TRUE AND (department_id IS NULL OR department_id = $1)`,
-    [payload.departmentId]
-  );
+  const rawRules = await db.find<Record<string, unknown>>("triage_rules", {
+    is_active: true,
+    $or: [{ department_id: null }, { department_id: payload.departmentId }],
+  });
 
   const rules: TriageRuleRecord[] = rawRules.map((r) => ({
     id: String(r.id),
@@ -268,36 +268,33 @@ export async function evaluateAndPersistTriage(
   }
 
   // Replace existing unresolved flags for this intake so re-evaluation is clean
-  await db.execute(`DELETE FROM triage_flags WHERE intake_form_id = $1`, [payload.intakeFormId]);
+  await db.deleteMany("triage_flags", { intake_form_id: payload.intakeFormId });
 
   const now = new Date().toISOString();
-  for (const f of flags) {
-    await db.execute(
-      `INSERT INTO triage_flags (id, appointment_id, intake_form_id, rule_id, flag_type, severity_status, reason, details, is_resolved, resolved_by, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, NULL, $9, $10)`,
-      [
-        newUuid(),
-        payload.appointmentId,
-        payload.intakeFormId,
-        f.ruleId,
-        f.flagType,
-        f.severityStatus,
-        f.reason,
-        JSON.stringify(f.details),
-        now,
-        now,
-      ]
-    );
-  }
+  await db.insertMany("triage_flags", flags.map((flag) => ({
+    id: newUuid(),
+    appointment_id: payload.appointmentId,
+    intake_form_id: payload.intakeFormId,
+    rule_id: flag.ruleId,
+    flag_type: flag.flagType,
+    severity_status: flag.severityStatus,
+    reason: flag.reason,
+    details: flag.details,
+    is_resolved: false,
+    resolved_by: null,
+    created_at: now,
+    updated_at: now,
+  })));
 
-  await db.execute(
-    `UPDATE appointments SET review_status = $1, updated_at = $2 WHERE id = $3`,
-    [overallStatus, now, payload.appointmentId]
+  await db.updateOne(
+    "appointments",
+    { id: payload.appointmentId },
+    { review_status: overallStatus, updated_at: now }
   );
-
-  await db.execute(
-    `UPDATE intake_forms SET missing_fields = $1, inconsistencies = $2, updated_at = $3 WHERE id = $4`,
-    [JSON.stringify(missingFields), JSON.stringify(inconsistencies), now, payload.intakeFormId]
+  await db.updateOne(
+    "intake_forms",
+    { id: payload.intakeFormId },
+    { missing_fields: missingFields, inconsistencies, updated_at: now }
   );
 
   return { reviewStatus: overallStatus, flags, missingFields, inconsistencies };

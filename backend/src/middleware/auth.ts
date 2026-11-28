@@ -53,17 +53,14 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
       throw new AppError(401, "INVALID_TOKEN", "Session expired or invalid. Please sign in again.");
     }
 
-    const userRow = await req.db.queryOne<{
+    const userRow = await req.db.findOne<{
       id: string;
       email: string;
       full_name: string;
       role: UserRole;
       admin_scope: AdminScope | null;
       is_active: number | boolean;
-    }>(
-      `SELECT id, email, full_name, role, admin_scope, is_active FROM users WHERE id = $1`,
-      [decoded.sub]
-    );
+    }>("users", { id: decoded.sub });
 
     if (!userRow || !userRow.is_active) {
       throw new AppError(401, "ACCOUNT_INACTIVE", "User account is inactive or no longer exists.");
@@ -73,19 +70,16 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
     let patientId: string | null = null;
 
     if (userRow.role === "doctor") {
-      const doc = await req.db.queryOne<{ id: string; is_active: number | boolean }>(
-        `SELECT id, is_active FROM doctors WHERE user_id = $1`,
-        [userRow.id]
+      const doc = await req.db.findOne<{ id: string; is_active: number | boolean }>(
+        "doctors",
+        { user_id: userRow.id }
       );
       if (!doc || !doc.is_active) {
         throw new AppError(403, "DOCTOR_DEACTIVATED", "Clinician profile is deactivated.");
       }
       doctorId = doc.id;
     } else if (userRow.role === "patient") {
-      const pat = await req.db.queryOne<{ id: string }>(
-        `SELECT id FROM patients WHERE user_id = $1`,
-        [userRow.id]
-      );
+      const pat = await req.db.findOne<{ id: string }>("patients", { user_id: userRow.id });
       patientId = pat?.id ?? null;
     }
 

@@ -16,21 +16,37 @@ import { newUuid } from "../utils/crypto";
 const router = Router();
 router.use(authenticate, requireRole("doctor", "admin"));
 
-async function getAuthorizedAppointment(req: Express.Request, appointmentId: string) {
-  const appt = await req.db.queryOne<Record<string, unknown>>(
-    `SELECT a.*, p.patient_code, p.full_name as patient_name, p.date_of_birth, p.gender, p.phone, p.email,
-            d.full_name as doctor_name, d.specialty as doctor_specialty, dep.name as department_name
-     FROM appointments a
-     JOIN patients p ON p.id = a.patient_id
-     JOIN doctors d ON d.id = a.doctor_id
-     JOIN departments dep ON dep.id = a.department_id
-     WHERE a.id = $1`,
-    [appointmentId]
-  );
+async function getAuthorizedAppointment(
+  req: Express.Request,
+  appointmentId: string
+): Promise<Record<string, unknown>> {
+  const appointment = await req.db.findOne<Record<string, unknown>>("appointments", {
+    id: appointmentId,
+  });
 
-  if (!appt) {
+  if (!appointment) {
     throw new AppError(404, "APPOINTMENT_NOT_FOUND", "Appointment record not found.");
   }
+  const [patient, doctor, department] = await Promise.all([
+    req.db.findOne<Record<string, unknown>>("patients", { id: appointment.patient_id }),
+    req.db.findOne<Record<string, unknown>>("doctors", { id: appointment.doctor_id }),
+    req.db.findOne<Record<string, unknown>>("departments", { id: appointment.department_id }),
+  ]);
+  if (!patient || !doctor || !department) {
+    throw new AppError(404, "APPOINTMENT_NOT_FOUND", "Appointment record not found.");
+  }
+  const appt: Record<string, unknown> = {
+    ...appointment,
+    patient_code: patient.patient_code,
+    patient_name: patient.full_name,
+    date_of_birth: patient.date_of_birth,
+    gender: patient.gender,
+    phone: patient.phone,
+    email: patient.email,
+    doctor_name: doctor.full_name,
+    doctor_specialty: doctor.specialty,
+    department_name: department.name,
+  };
 
   if (req.user?.role === "doctor" && appt.doctor_id !== req.user.doctorId) {
     throw new AppError(
@@ -58,22 +74,57 @@ router.get("/dashboard", async (req, res, next) => {
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize || 10)));
 
-    const rows = await req.db.query<Record<string, unknown>>(
-      `SELECT a.id as appointment_id, a.appointment_date, a.status as appointment_status,
-              a.intake_status, a.review_status, a.reviewed_by_doctor, a.reviewed_at,
-              p.id as patient_id, p.patient_code, p.full_name as patient_name, p.date_of_birth,
-              dep.id as department_id, dep.name as department_name,
-              d.id as doctor_id, d.full_name as doctor_name,
-              (SELECT status FROM patient_briefs pb WHERE pb.appointment_id = a.id ORDER BY pb.version DESC LIMIT 1) as brief_status,
-              (SELECT COUNT(*) FROM triage_flags tf WHERE tf.appointment_id = a.id AND tf.is_resolved = FALSE) as active_flag_count
-       FROM appointments a
-       JOIN patients p ON p.id = a.patient_id
-       JOIN departments dep ON dep.id = a.department_id
-       JOIN doctors d ON d.id = a.doctor_id
-       ${isDoctor ? "WHERE a.doctor_id = $1" : ""}
-       ORDER BY a.appointment_date DESC`,
-      isDoctor ? [doctorId] : []
+    const appointments = await req.db.find<Record<string, unknown>>(
+      "appointments",
+      isDoctor ? { doctor_id: doctorId } : {},
+      { sort: { appointment_date: -1 } }
     );
+    const [patients, departments, doctors, briefs, flags] = await Promise.all([
+      req.db.find<Record<string, unknown>>("patients"),
+      req.db.find<Record<string, unknown>>("departments"),
+      req.db.find<Record<string, unknown>>("doctors"),
+      req.db.find<Record<string, unknown>>("patient_briefs"),
+      req.db.find<Record<string, unknown>>("triage_flags", { is_resolved: false }),
+    ]);
+    const patientById = new Map(patients.map((item) => [item.id, item]));
+    const departmentById = new Map(departments.map((item) => [item.id, item]));
+    const doctorById = new Map(doctors.map((item) => [item.id, item]));
+    const latestBriefByAppointment = new Map<string, Record<string, unknown>>();
+    for (const brief of briefs.sort((a, b) => Number(b.version) - Number(a.version))) {
+      if (!latestBriefByAppointment.has(String(brief.appointment_id))) {
+        latestBriefByAppointment.set(String(brief.appointment_id), brief);
+      }
+    }
+    const flagCounts = new Map<string, number>();
+    for (const flag of flags) {
+      const key = String(flag.appointment_id);
+      flagCounts.set(key, (flagCounts.get(key) ?? 0) + 1);
+    }
+    const rows = appointments.flatMap((appointment) => {
+      const patient = patientById.get(String(appointment.patient_id));
+      const department = departmentById.get(String(appointment.department_id));
+      const doctor = doctorById.get(String(appointment.doctor_id));
+      if (!patient || !department || !doctor) return [];
+      return [{
+        appointment_id: appointment.id,
+        appointment_date: appointment.appointment_date,
+        appointment_status: appointment.status,
+        intake_status: appointment.intake_status,
+        review_status: appointment.review_status,
+        reviewed_by_doctor: appointment.reviewed_by_doctor,
+        reviewed_at: appointment.reviewed_at,
+        patient_id: patient.id,
+        patient_code: patient.patient_code,
+        patient_name: patient.full_name,
+        date_of_birth: patient.date_of_birth,
+        department_id: department.id,
+        department_name: department.name,
+        doctor_id: doctor.id,
+        doctor_name: doctor.full_name,
+        brief_status: latestBriefByAppointment.get(String(appointment.id))?.status,
+        active_flag_count: flagCounts.get(String(appointment.id)) ?? 0,
+      }];
+    });
 
     const todayStr = new Date().toISOString().slice(0, 10);
     const uniquePatients = new Set(rows.map((r) => String(r.patient_id)));
@@ -171,10 +222,9 @@ router.get("/patients/:appointmentId", async (req, res, next) => {
   try {
     const appt = await getAuthorizedAppointment(req, String(req.params.appointmentId));
 
-    const intake = await req.db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM intake_forms WHERE appointment_id = $1`,
-      [appt.id]
-    );
+    const intake = await req.db.findOne<Record<string, unknown>>("intake_forms", {
+      appointment_id: appt.id,
+    });
 
     let medicalHistory = null;
     let medications: Array<Record<string, unknown>> = [];
@@ -182,10 +232,9 @@ router.get("/patients/:appointmentId", async (req, res, next) => {
     let consent = null;
 
     if (intake) {
-      const mh = await req.db.queryOne<Record<string, unknown>>(
-        `SELECT * FROM medical_histories WHERE intake_form_id = $1`,
-        [intake.id]
-      );
+      const mh = await req.db.findOne<Record<string, unknown>>("medical_histories", {
+        intake_form_id: intake.id,
+      });
       if (mh) {
         medicalHistory = {
           diagnosedConditions: safeJsonParse<string[]>(mh.diagnosed_conditions, []),
@@ -196,9 +245,10 @@ router.get("/patients/:appointmentId", async (req, res, next) => {
         };
       }
 
-      const medRows = await req.db.query<Record<string, unknown>>(
-        `SELECT * FROM medications WHERE intake_form_id = $1 ORDER BY created_at ASC`,
-        [intake.id]
+      const medRows = await req.db.find<Record<string, unknown>>(
+        "medications",
+        { intake_form_id: intake.id },
+        { sort: { created_at: 1 } }
       );
       medications = medRows.map((m) => ({
         id: m.id,
@@ -211,9 +261,10 @@ router.get("/patients/:appointmentId", async (req, res, next) => {
         isUnknown: Boolean(m.is_unknown),
       }));
 
-      const allergyRows = await req.db.query<Record<string, unknown>>(
-        `SELECT * FROM allergies WHERE intake_form_id = $1 ORDER BY created_at ASC`,
-        [intake.id]
+      const allergyRows = await req.db.find<Record<string, unknown>>(
+        "allergies",
+        { intake_form_id: intake.id },
+        { sort: { created_at: 1 } }
       );
       allergies = allergyRows.map((a) => ({
         id: a.id,
@@ -223,20 +274,26 @@ router.get("/patients/:appointmentId", async (req, res, next) => {
         allergyStatus: a.allergy_status,
       }));
 
-      consent = await req.db.queryOne<Record<string, unknown>>(
-        `SELECT consent_type, consent_version, consent_given, consented_at FROM consents WHERE intake_form_id = $1 ORDER BY consented_at DESC LIMIT 1`,
-        [intake.id]
-      );
+      consent =
+        (
+          await req.db.find<Record<string, unknown>>(
+            "consents",
+            { intake_form_id: intake.id },
+            { sort: { consented_at: -1 }, limit: 1 }
+          )
+        )[0] ?? null;
     }
 
-    const flags = await req.db.query<Record<string, unknown>>(
-      `SELECT * FROM triage_flags WHERE appointment_id = $1 ORDER BY created_at ASC`,
-      [appt.id]
+    const flags = await req.db.find<Record<string, unknown>>(
+      "triage_flags",
+      { appointment_id: appt.id },
+      { sort: { created_at: 1 } }
     );
 
-    const briefs = await req.db.query<Record<string, unknown>>(
-      `SELECT * FROM patient_briefs WHERE appointment_id = $1 ORDER BY version DESC`,
-      [appt.id]
+    const briefs = await req.db.find<Record<string, unknown>>(
+      "patient_briefs",
+      { appointment_id: appt.id },
+      { sort: { version: -1 } }
     );
 
     res.json({
@@ -348,10 +405,9 @@ const editBriefSchema = z.object({
 router.patch("/briefs/:briefId", async (req, res, next) => {
   try {
     const body = editBriefSchema.parse(req.body);
-    const brief = await req.db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM patient_briefs WHERE id = $1`,
-      [req.params.briefId]
-    );
+    const brief = await req.db.findOne<Record<string, unknown>>("patient_briefs", {
+      id: req.params.briefId,
+    });
     if (!brief) {
       throw new AppError(404, "BRIEF_NOT_FOUND", "Clinical brief not found.");
     }
@@ -360,16 +416,15 @@ router.patch("/briefs/:briefId", async (req, res, next) => {
     }
 
     const now = new Date().toISOString();
-    await req.db.execute(
-      `UPDATE patient_briefs
-       SET structured_content = $1, clinician_notes = $2, status = 'edited', updated_at = $3
-       WHERE id = $4`,
-      [
-        JSON.stringify(body.structuredContent),
-        body.clinicianNotes ?? null,
-        now,
-        brief.id,
-      ]
+    await req.db.updateOne(
+      "patient_briefs",
+      { id: brief.id },
+      {
+        structured_content: body.structuredContent,
+        clinician_notes: body.clinicianNotes ?? null,
+        status: "edited",
+        updated_at: now,
+      }
     );
 
     await recordAuditLog(req.db, {
@@ -402,10 +457,9 @@ router.patch("/briefs/:briefId", async (req, res, next) => {
 
 router.post("/briefs/:briefId/approve", async (req, res, next) => {
   try {
-    const brief = await req.db.queryOne<Record<string, unknown>>(
-      `SELECT * FROM patient_briefs WHERE id = $1`,
-      [req.params.briefId]
-    );
+    const brief = await req.db.findOne<Record<string, unknown>>("patient_briefs", {
+      id: req.params.briefId,
+    });
     if (!brief) {
       throw new AppError(404, "BRIEF_NOT_FOUND", "Clinical brief not found.");
     }
@@ -416,11 +470,15 @@ router.post("/briefs/:briefId/approve", async (req, res, next) => {
     const now = new Date().toISOString();
     const approverDoctorId = req.user?.doctorId || String(brief.doctor_id);
 
-    await req.db.execute(
-      `UPDATE patient_briefs
-       SET status = 'approved', approved_at = $1, approved_by = $2, updated_at = $3
-       WHERE id = $4`,
-      [now, approverDoctorId, now, brief.id]
+    await req.db.updateOne(
+      "patient_briefs",
+      { id: brief.id },
+      {
+        status: "approved",
+        approved_at: now,
+        approved_by: approverDoctorId,
+        updated_at: now,
+      }
     );
 
     await recordAuditLog(req.db, {
@@ -456,15 +514,17 @@ router.patch("/patients/:appointmentId/review-status", async (req, res, next) =>
     const now = new Date().toISOString();
 
     await req.db.transaction(async (tx) => {
-      await tx.execute(
-        `UPDATE appointments SET review_status = $1, updated_at = $2 WHERE id = $3`,
-        [body.reviewStatus, now, appt.id]
+      await tx.updateOne(
+        "appointments",
+        { id: appt.id },
+        { review_status: body.reviewStatus, updated_at: now }
       );
 
       if (body.resolveFlags) {
-        await tx.execute(
-          `UPDATE triage_flags SET is_resolved = TRUE, resolved_by = $1, updated_at = $2 WHERE appointment_id = $3`,
-          [req.user?.id ?? null, now, appt.id]
+        await tx.updateMany(
+          "triage_flags",
+          { appointment_id: appt.id },
+          { is_resolved: true, resolved_by: req.user?.id ?? null, updated_at: now }
         );
       }
 
@@ -494,9 +554,10 @@ router.post("/patients/:appointmentId/mark-reviewed", async (req, res, next) => 
     const appt = await getAuthorizedAppointment(req, String(req.params.appointmentId));
     const now = new Date().toISOString();
 
-    await req.db.execute(
-      `UPDATE appointments SET reviewed_by_doctor = TRUE, reviewed_at = $1, status = 'completed', updated_at = $2 WHERE id = $3`,
-      [now, now, appt.id]
+    await req.db.updateOne(
+      "appointments",
+      { id: appt.id },
+      { reviewed_by_doctor: true, reviewed_at: now, status: "completed", updated_at: now }
     );
 
     await recordAuditLog(req.db, {

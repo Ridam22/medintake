@@ -31,6 +31,10 @@ describe("MedIntake Backend API Integration Tests", () => {
     db = await createTestDb();
     const previousNodeEnv = env.nodeEnv;
     env.nodeEnv = "production";
+    env.frontendUrls = [
+      "https://medintake-jjkp.netlify.app",
+      "https://medintake-14rc.netlify.app",
+    ];
     const app = createApp(db);
     env.nodeEnv = previousNodeEnv;
     await new Promise<void>((resolve) => {
@@ -52,6 +56,20 @@ describe("MedIntake Backend API Integration Tests", () => {
     const res = await api("/api/health");
     assert.equal(res.status, 200);
     assert.equal(res.data.status, "ok");
+  });
+
+  it("allows CORS only for the configured Netlify frontend origins", async () => {
+    for (const origin of env.frontendUrls) {
+      const response = await fetch(`${baseUrl}/api/health`, {
+        headers: { Origin: origin },
+      });
+      assert.equal(response.headers.get("access-control-allow-origin"), origin);
+    }
+
+    const response = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: "https://untrusted.example" },
+    });
+    assert.equal(response.headers.get("access-control-allow-origin"), null);
   });
 
   it("enforces RBAC: rejects unauthenticated doctor and admin endpoints", async () => {
@@ -139,10 +157,8 @@ describe("MedIntake Backend API Integration Tests", () => {
     assert.equal(noConsent.data.error.code, "CONSENT_REQUIRED");
 
     const previousAiMode = env.aiMode;
-    const previousOpenAiKey = env.aiApiKey;
     const previousGeminiKey = env.geminiApiKey;
     env.aiMode = "demo_fallback";
-    env.aiApiKey = "";
     env.geminiApiKey = "";
     let validSubmit: { status: number; data: Record<string, any> };
     try {
@@ -196,7 +212,6 @@ describe("MedIntake Backend API Integration Tests", () => {
       });
     } finally {
       env.aiMode = previousAiMode;
-      env.aiApiKey = previousOpenAiKey;
       env.geminiApiKey = previousGeminiKey;
     }
 
@@ -230,10 +245,8 @@ describe("MedIntake Backend API Integration Tests", () => {
 
     // Verify AI failure in 'live' mode without key preserves submitted intake
     const prevMode = env.aiMode;
-    const prevOpenAiKey = env.aiApiKey;
     const prevGeminiKey = env.geminiApiKey;
     env.aiMode = "live";
-    env.aiApiKey = "";
     env.geminiApiKey = "";
     const failBrief = await api(`/api/doctor/patients/${apptId}/brief/generate`, {
       method: "POST",
@@ -242,7 +255,6 @@ describe("MedIntake Backend API Integration Tests", () => {
     assert.equal(failBrief.status, 503);
     assert.equal(failBrief.data.error.code, "AI_PROVIDER_NOT_CONFIGURED");
     env.aiMode = prevMode;
-    env.aiApiKey = prevOpenAiKey;
     env.geminiApiKey = prevGeminiKey;
 
     // Intake still intact after AI failure
@@ -251,7 +263,6 @@ describe("MedIntake Backend API Integration Tests", () => {
     assert.equal(detailAfterFail.data.intakeForm.submissionStatus, "submitted");
 
     // Generate with demo fallback, edit, and approve
-    env.aiApiKey = "";
     env.geminiApiKey = "";
     env.aiMode = "demo_fallback";
     const genBrief = await api(`/api/doctor/patients/${apptId}/brief/generate`, {
@@ -259,7 +270,6 @@ describe("MedIntake Backend API Integration Tests", () => {
       token: docToken,
     });
     env.aiMode = prevMode;
-    env.aiApiKey = prevOpenAiKey;
     env.geminiApiKey = prevGeminiKey;
     assert.equal(genBrief.status, 201);
     const briefId = genBrief.data.brief.id;
@@ -383,10 +393,8 @@ describe("MedIntake Backend API Integration Tests", () => {
 
   it("keeps a submitted intake and reports an explicit auto-brief failure when AI is unavailable", async () => {
     const previousAiMode = env.aiMode;
-    const previousOpenAiKey = env.aiApiKey;
     const previousGeminiKey = env.geminiApiKey;
     env.aiMode = "live";
-    env.aiApiKey = "";
     env.geminiApiKey = "";
 
     let result: { status: number; data: Record<string, any> };
@@ -411,13 +419,12 @@ describe("MedIntake Backend API Integration Tests", () => {
       });
     } finally {
       env.aiMode = previousAiMode;
-      env.aiApiKey = previousOpenAiKey;
       env.geminiApiKey = previousGeminiKey;
     }
 
     assert.equal(result.status, 201);
     assert.equal(result.data.briefGeneration.status, "failed");
-    assert.match(result.data.briefGeneration.message, /neither AI_API_KEY nor GEMINI_API_KEY is configured/);
+    assert.match(result.data.briefGeneration.message, /GEMINI_API_KEY is not configured/);
 
     const mine = await api("/api/intakes/mine", { token: result.data.portalToken });
     assert.equal(mine.status, 200);
@@ -428,10 +435,8 @@ describe("MedIntake Backend API Integration Tests", () => {
     assert.equal(submission.brief, null);
 
     const savedAiMode = env.aiMode;
-    const savedOpenAiKey = env.aiApiKey;
     const savedGeminiKey = env.geminiApiKey;
     env.aiMode = "demo_fallback";
-    env.aiApiKey = "";
     env.geminiApiKey = "";
     try {
       const otherPatientRetry = await api(
@@ -449,7 +454,6 @@ describe("MedIntake Backend API Integration Tests", () => {
       assert.equal(retry.data.brief.isDemoFallback, true);
     } finally {
       env.aiMode = savedAiMode;
-      env.aiApiKey = savedOpenAiKey;
       env.geminiApiKey = savedGeminiKey;
     }
 

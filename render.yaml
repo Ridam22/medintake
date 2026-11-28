@@ -9,13 +9,19 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      - key: DB_MODE
-        value: postgres
       - key: FRONTEND_URL
-        value: https://medintake-jjkp.netlify.app
+        value: "https://medintake-jjkp.netlify.app,https://medintake-14rc.netlify.app"
       - key: JWT_SECRET
         generateValue: true
-      - key: DATABASE_URL
+      - key: MONGODB_URI
         sync: false
+      - key: MONGODB_DATABASE
+        value: medintake
       - key: REDIS_URL
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: AI_MODE
+        value: demo_fallback
+      - key: AI_MODEL
+        value: gemini-3.6-flash

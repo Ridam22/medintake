@@ -12,19 +12,15 @@ export interface AuditInput {
 
 export async function recordAuditLog(db: DbClient, input: AuditInput): Promise<void> {
   const now = new Date().toISOString();
-  await db.execute(
-    `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, entity_type, entity_id, details, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-    [
-      newUuid(),
-      input.actorUserId ?? null,
-      input.actorRole,
-      input.action,
-      input.entityType,
-      input.entityId ?? null,
-      JSON.stringify(input.details ?? {}),
-      now,
-      now,
-    ]
-  );
+  await db.insertOne("audit_logs", {
+    id: newUuid(),
+    actor_user_id: input.actorUserId ?? null,
+    actor_role: input.actorRole,
+    action: input.action,
+    entity_type: input.entityType,
+    entity_id: input.entityId ?? null,
+    details: input.details ?? {},
+    created_at: now,
+    updated_at: now,
+  });
 }
