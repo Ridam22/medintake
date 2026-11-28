@@ -1,0 +1,23 @@
+@import "tailwindcss";
+
+:root {
+  --navy-900: #0b1f33;
+  --navy-800: #0f2942;
+  --navy-700: #163a5c;
+  --teal-600: #0d9488;
+  --teal-700: #0f766e;
+  --bg-page: #f8fafc;
+}
+
+body {
+  background-color: var(--bg-page);
+  color: #0f172a;
+  font-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+@layer utilities {
+  .card-surface {
+    @apply bg-white rounded-xl border border-slate-200/80 shadow-sm;
+  }
+}
